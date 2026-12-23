@@ -1,4 +1,7 @@
 ⚡ BASTION SECURITY CENTER — Black Troll AI Edition (v1.0 | 23.12.2026)
+
+![Bastion Security Center Main](bastion_main.png)
+
 ========================================================================
 
 1. СУТЬ ПРОГРАМИ ТА ДЛЯ ЧОГО ВОНА ПОТРІБНА:
