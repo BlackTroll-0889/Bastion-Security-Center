@@ -1,6 +1,13 @@
 ⚡ BASTION SECURITY CENTER — Black Troll AI Edition (v1.0 | 23.12.2026)
 
+### 🖥️ Головне вікно (1-Клік Аудит)
 ![Bastion Security Center Main](bastion_main.png)
+
+### ⚡ Події та Агресивний режим
+![Bastion Events & Aggressive Mode](bastion_events.png)
+
+
+
 
 ========================================================================
 
