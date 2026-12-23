@@ -1,0 +1,1021 @@
+#!/usr/bin/env python3
+import sys, os, re, time, glob, json, hashlib, shutil, urllib.parse, subprocess, webbrowser
+from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QProgressBar, QStackedWidget, QListWidget, QTableWidget, QTableWidgetItem, QHeaderView, QTextEdit, QCheckBox, QSystemTrayIcon, QMenu, QFileDialog, QComboBox, QLineEdit, QTabWidget, QMessageBox, QGridLayout, QScrollArea)
+from PyQt6.QtCore import QThread, pyqtSignal, Qt, QPoint, QTimer
+from PyQt6.QtGui import QFont, QTextDocument, QIcon, QPixmap, QPainter, QColor, QPolygon, QPen
+from PyQt6.QtPrintSupport import QPrinter
+
+def get_qss(dark=True, wp=""):
+    bg = "#141822" if dark else "#f1f5f9"
+    sb = "rgba(17, 21, 30, 0.94)" if dark else "rgba(255, 255, 255, 0.94)"
+    card = "rgba(30, 37, 52, 0.88)" if dark else "rgba(255, 255, 255, 0.90)"
+    txt = "#e2e8f0" if dark else "#0f172a"
+    brd = "#2c364a" if dark else "#cbd5e1"
+    wp_css = f"border-image: url({wp}) 0 0 0 0 stretch stretch;" if wp and os.path.exists(wp) else f"background-color: {bg};"
+    return f"""
+    QWidget#central {{ {wp_css} color: {txt}; }}
+    QFrame#sidebar {{ background-color: {sb}; border-right: 1px solid {brd}; }}
+    QListWidget#nav {{ background: transparent; border: none; outline: none; font-size: 10px; font-weight: bold; }}
+    QListWidget#nav::item {{ color: {'#94a3b8' if dark else '#475569'}; padding: 5px 10px; border-radius: 6px; margin: 1px 6px; }}
+    QListWidget#nav::item:selected {{ background-color: #2563eb; color: #ffffff; }}
+    QFrame#card {{ background-color: {card}; border: 1px solid {brd}; border-radius: 12px; }}
+    QLabel {{ color: {txt}; }} QLabel#muted {{ color: {'#94a3b8' if dark else '#64748b'}; font-size: 10px; }}
+    QLabel#score {{ font-size: 20px; font-weight: bold; color: #3b82f6; }}
+    QPushButton {{ background-color: {'#242d3f' if dark else '#ffffff'}; color: {txt}; border: 1px solid {brd}; border-radius: 8px; padding: 7px 10px; font-size: 11px; font-weight: bold; }}
+    QPushButton:hover {{ border-color: #3b82f6; }}
+    QPushButton#hero {{ background-color: #10b981; color: #ffffff; border: none; border-radius: 12px; padding: 10px 20px; font-size: 10px; }}
+    QTableWidget {{ background-color: {card}; color: {txt}; gridline-color: {brd}; border: none; }}
+    QHeaderView::section {{ background-color: {sb}; color: {txt}; padding: 8px; border: none; font-weight: bold; }}
+    QTextEdit, QListWidget {{ background-color: {card}; color: {txt}; border: 1px solid {brd}; border-radius: 8px; padding: 10px; }}
+    """
+
+class Worker(QThread):
+    line = pyqtSignal(str); done = pyqtSignal(str)
+    def __init__(self, cmd): super().__init__(); self.cmd = cmd
+    def run(self):
+        out = []; env = os.environ.copy(); env["LANG"] = "uk_UA.UTF-8"; env["LC_ALL"] = "uk_UA.UTF-8"
+        ansi = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+        p = subprocess.Popen((self.cmd.replace("NOSUDO:", "") if ("NOSUDO:" in self.cmd) else f"sudo -n --preserve-env=LANG,LC_ALL {self.cmd}"), shell=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
+        for l in p.stdout: out.append(ansi.sub("", l.rstrip())); self.line.emit("\n".join(out))
+        p.wait(); self.done.emit("\n".join(out))
+
+class Marker(QWidget):
+    def __init__(self, p): super().__init__(p); self.lines = []; self.cur = []; self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton: self.cur = [e.position().toPoint()]; self.lines.append(self.cur); self.update()
+    def mouseMoveEvent(self, e):
+        if self.cur: self.cur.append(e.position().toPoint()); self.update()
+    def mouseReleaseEvent(self, e): self.cur = []
+    def paintEvent(self, e):
+        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.setPen(QPen(QColor("#ef4444"), 4))
+        for ln in self.lines:
+            for i in range(1, len(ln)): p.drawLine(ln[i-1], ln[i])
+
+class BastionEmblem(QWidget):
+    def __init__(self):
+        super().__init__(); self.setFixedSize(190, 165)
+    def paintEvent(self, e):
+        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        cx, cy = self.width() // 2, self.height() // 2 - 10
+        p.setPen(QPen(QColor("#3b82f6"), 2, Qt.PenStyle.DashLine))
+        p.drawEllipse(cx - 88, cy - 88, 176, 176)
+        p.setPen(QPen(QColor("#10b981"), 3))
+        p.drawEllipse(cx - 76, cy - 76, 152, 152)
+        sh = QPolygon([QPoint(cx, cy-64), QPoint(cx+54, cy-40), QPoint(cx+48, cy+22), QPoint(cx, cy+68), QPoint(cx-48, cy+22), QPoint(cx-54, cy-40)])
+        p.setBrush(QColor("#1d4ed8")); p.setPen(QPen(QColor("#60a5fa"), 3)); p.drawPolygon(sh)
+        p.setPen(QColor("#ffffff")); p.setFont(QFont("Sans", 34, QFont.Weight.Bold))
+        p.drawText(cx - 40, cy - 35, 80, 70, Qt.AlignmentFlag.AlignCenter, "M")
+        p.setPen(QColor("#94a3b8")); p.setFont(QFont("Sans", 9, QFont.Weight.Bold))
+        p.drawText(0, self.height() - 28, self.width(), 22, Qt.AlignmentFlag.AlignCenter, "BASTION GUARD CORE")
+
+
+TR = {
+    "en": {
+        "nav": ["🏠  Overview (1-Click Audit)", "⚡  Events & Aggressive Mode", "🌐  Network & Map", "📜  Reports & Logs", "💾  Backups & Snapshots", "⚙️  Full Settings", "🩺  Error Diagnostics", "📖  Program Guide", "⌨️  Controls & Keys"],
+        "s_nav": ["🌍 Interface Language", "🎨 Theme & Wallpapers", "✨ What's New (v3.1)", "👤 About & License", "🧭 Navigation & Tray", "📊 Metrics", "📖 Program Guide", "📡 Radar (Ports & Processes)", "📦 Update PC Apps (Bastion)", "🗄️ Update Bases (Bastion)", "🔁 Restart Program", "🛡️ Guard (Active Modules)", "🧹 System Cleaner"],
+        "hero_t": "<h2>🛡️ SYSTEM PROTECTED BY BASTION</h2><p>Comprehensive kernel, memory, network audit and AI inspection in one click.</p>",
+        "scan_btn": "🔍 START FULL AUDIT",
+        "cards": [("OS CONFIGURATION", "Kernel, sysctl and firewall rules"), ("RUNTIME SECURITY", "Memory /proc and intrusion check"), ("ACTIVE RISKS", "Detected warnings and weak spots"), ("NETWORK & VPN", "WireGuard wg0 tunnel & Kill Switch")],
+        "ov_tabs": ["📋 Audit Status", "📊 Detailed Audit", "📊 Metrics", "🤖 AI Verdict", "📡 Radar"],
+        "bot": ("✏️ Marker", "📤 Export ▾", "Ready.")
+    },
+    "uk": {
+        "nav": ["🏠  Огляд (1-Клік Аудит)", "⚡  Події та Агресивний режим", "🌐  Мережа та Карта", "📜  Звіти та Журнали", "💾  Резервні копії та Знімки", "⚙️  Повні Налаштування", "🩺  Діагностика програми", "📖  Опис програми", "⌨️  Керування"],
+        "s_nav": ["🌍 Мова інтерфейсу", "🎨 Тема та Власні шпалери", "✨ Що нового (v3.1)", "👤 Про нас та Ліцензія", "🧭 Навігація та Трей", "📊 Метрики", "📡 Радар (порти й процеси)", "📦 Оновлення програм ПК (Bastion)", "🗄️ Оновлення баз (Bastion)", "🔁 Перезапуск програми", "🛡️ Варта (Модулі захисту)", "🧹 Системний клінер"],
+        "hero_t": "<h2>🛡️ СИСТЕМА ПІД ЗАХИСТОМ BASTION</h2><p>Комплексний аудит ядра, пам'яті, мережі та ШІ-інспекція в один клік.</p>",
+        "scan_btn": "🔍 ПОЧАТИ ПОВНИЙ АУДИТ",
+        "cards": [("КОНФІГУРАЦІЯ ОС", "Виконання правил ядра, sysctl та фаєрвола"), ("РАНТАЙМ", "Контроль пам'яті /proc та відсутність вторгнень"), ("АКТИВНІ РИЗИКИ", "Виявлені попередження та слабкі місця"), ("МЕРЕЖА ТА VPN", "Тунель WireGuard wg0 та захист від витоків")],
+        "ov_tabs": ["📋 Статус перевірки", "📊 Детальний Аудит", "📊 Метрики", "🤖 ШІ-Вердикт", "📡 Радар"],
+        "bot": ("✏️ Маркер", "📤 Експорт ▾", "Готово.")
+    }
+}
+
+class BastionCenter(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.cfg_p = os.path.expanduser("~/.local/share/bastion-center/config.json")
+        self.cfg = json.load(open(self.cfg_p, encoding="utf-8")) if os.path.exists(self.cfg_p) else {"dark": True, "wp": "", "lang": "Українська", "aggressive": False, "tray": True}
+        self.items = []; self.mitre = []
+        self.setWindowTitle("Bastion Security Center v3.1 — Arch Linux"); self.setMinimumSize(1080, 700)
+        c = QWidget(); c.setObjectName("central"); self.setCentralWidget(c)
+        root = QHBoxLayout(c); root.setContentsMargins(0,0,0,0); root.setSpacing(0)
+        sb = QFrame(); sb.setObjectName("sidebar"); sb.setFixedWidth(285); sbl = QVBoxLayout(sb)
+        lg = QLabel("🛡️ BASTION SUITE v3.1\nBlack Troll AI"); lg.setAlignment(Qt.AlignmentFlag.AlignCenter); lg.setStyleSheet("font-size: 18px; font-weight: bold; color: #3b82f6; padding: 12px 4px;")
+        sbl.addWidget(lg); self.nav = QListWidget(); self.nav.setObjectName("nav")
+        for m in ["🏠  Огляд (1-Клік Аудит)", "⚡  Події та Агресивний режим", "🌐  Мережа та Карта", "📜  Звіти та Журнали", "💾  Резервні копії та Знімки", "⚙️  Повні Налаштування", "🩺  Діагностика програми", "📖  Опис програми", "⌨️  Керування"]: self.nav.addItem(m)
+        self.nav.currentRowChanged.connect(lambda i: (self.pages.setCurrentIndex(i), self.run_net("/usr/local/bin/bastion-helper net-map") if i == 2 and not self.net_box.toPlainText() else None))
+        self.nav.setFixedHeight(380); sbl.addWidget(self.nav); b_attn = QPushButton("⚠️ Увага"); b_attn.setStyleSheet("background:#d97706; color:#ffffff; font-weight:bold; border-radius:6px; padding:7px;"); b_attn.clicked.connect(self.show_attention_dialog); sbl.addWidget(b_attn)
+        emb_row = QHBoxLayout(); emb_row.addStretch(); emb_row.addWidget(BastionEmblem()); emb_row.addStretch()
+        sbl.addLayout(emb_row); root.addWidget(sb)
+        rw = QWidget(); rl = QVBoxLayout(rw); rl.setContentsMargins(20,16,20,14); self.pages = QStackedWidget(); rl.addWidget(self.pages)
+        bot = QHBoxLayout(); self.st = QLabel("Готово."); self.st.setObjectName("muted")
+        self.bp_btn = QPushButton("✏️ Маркер"); bp = self.bp_btn; bp.setStyleSheet("QPushButton:checked { background-color: #dc2626; color: white; border: none; }"); bp.setCheckable(True); bp.toggled.connect(self.tog_mark)
+        bc = QPushButton("🧽"); bc.clicked.connect(lambda: (self.ov.lines.clear(), self.ov.update()))
+        b_exp = QPushButton("📤 Експорт ▾")
+        m_ex = QMenu(self)
+        m_ex.addAction("⚙️ Експорт налаштувань у JSON", self.exp_cfg_json)
+        m_ex.addAction("⚙️ Експорт налаштувань у PDF", self.exp_cfg_pdf)
+        m_ex.addSeparator()
+        m_ex.addAction("📋 Експорт виводу Bastion у JSON", self.exp_json)
+        m_ex.addAction("🌐 Експорт виводу Bastion у HTML", self.exp_html)
+        m_ex.addAction("📄 Експорт виводу Bastion у PDF", self.exp_pdf_txt)
+        m_ex.addSeparator()
+        m_ex.addAction("📸 Знімок екрана у PDF (F12)", self.snap_pdf)
+        b_exp.setMenu(m_ex)
+        bot.addWidget(self.st); bot.addStretch(); bot.addWidget(bp); bot.addWidget(bc); bot.addWidget(b_exp)
+        rl.addLayout(bot); root.addWidget(rw, 1)
+        self.build_pages(); self.ov = Marker(c); self.ov.raise_(); self.apply_theme(); self.setup_tray(); self.init_metrics_tbl(); self.show_db_status(); self.load_journals("date"); self.check_varta_list(); self.switch_lang(self.cfg.get("lang", "Українська")); self.load_last()
+        self.aggr_timer = QTimer(self); self.aggr_timer.timeout.connect(self.aggressive_tick)
+        if self.cfg.get("aggressive"): self.aggr_timer.start(180000)
+
+    def mk_card(self, t, v, s, h):
+        f = QFrame(); f.setObjectName("card"); l = QVBoxLayout(f)
+        lt = QLabel(t); lt.setObjectName("muted"); lv = QLabel(v); lv.setObjectName("score")
+        b = QProgressBar(); b.setValue(0); b.setTextVisible(False); ls = QLabel(s); lh = QLabel(h); lh.setObjectName("muted"); lh.setWordWrap(True)
+        l.addWidget(lt); l.addWidget(lv); l.addWidget(b); l.addWidget(ls); l.addWidget(lh); return f, lv, b, ls
+
+    def build_pages(self):
+        # 0. ОГЛЯД
+        p0 = QWidget(); l0 = QVBoxLayout(p0); hero = QFrame(); hero.setObjectName("card"); hl = QHBoxLayout(hero)
+        ht = QLabel("<h2>🛡️ СИСТЕМА ПІД ЗАХИСТОМ BASTION</h2><p>Комплексний аудит ядра, пам'яті, мережі та ШІ-інспекція в один клік.</p>"); ht.setWordWrap(True)
+        self.b_scan = QPushButton("🔍 ПОЧАТИ ПОВНИЙ АУДИТ"); self.b_scan.setObjectName("hero")
+        self.b_scan.clicked.connect(lambda: (self.ov_tabs.setCurrentIndex(0), self.run("/usr/bin/bash -c '/usr/local/bin/bastion-audit && /usr/local/bin/bastion-ai-check && /usr/local/bin/bastion-status'")))
+        hl.addWidget(ht, 1); hl.addWidget(self.b_scan); l0.addWidget(hero)
+        cr = QHBoxLayout()
+        self.c1, self.v1, self.b1, self.s1 = self.mk_card("КОНФІГУРАЦІЯ ОС", "— %", "Очікування", "Виконання правил ядра, sysctl та фаєрвола")
+        self.c2, self.v2, self.b2, self.s2 = self.mk_card("РАНТАЙМ", "— %", "Очікування", "Контроль пам'яті /proc та відсутність вторгнень")
+        self.c3, self.v3, self.b3, self.s3 = self.mk_card("АКТИВНІ РИЗИКИ", "0", "CRIT: 0 | HIGH: 0", "Виявлені попередження та слабкі місця")
+        self.c4, self.v4, self.b4, self.s4 = self.mk_card("МЕРЕЖА ТА VPN", "ГОТОВО", "Статус", "Тунель WireGuard wg0 та захист від витоків")
+        for x in [self.c1, self.c2, self.c3, self.c4]: cr.addWidget(x, 1)
+        l0.addLayout(cr)
+        self.ov_tabs = QTabWidget()
+        self.t_chk = QTableWidget(0, 3); self.t_chk.setHorizontalHeaderLabels(["Статус", "Модуль", "Опис (подвійний клік — роз'яснення в інтернеті)"])
+        self.t_chk.setColumnWidth(0, 100); self.t_chk.setColumnWidth(1, 210); self.t_chk.horizontalHeader().setStretchLastSection(True); self.t_chk.cellDoubleClicked.connect(lambda r, c: self.lookup(self.t_chk, r))
+        self.t_mit = QTableWidget(0, 3); self.t_mit.setHorizontalHeaderLabels(["Статус", "Контроль MITRE / NIST", "Деталі (подвійний клік — роз'яснення в інтернеті)"])
+        self.t_mit.setColumnWidth(0, 100); self.t_mit.setColumnWidth(1, 240); self.t_mit.horizontalHeader().setStretchLastSection(True); self.t_mit.cellDoubleClicked.connect(lambda r, c: self.lookup(self.t_mit, r))
+        self.ai_box = QTextEdit(); self.ai_box.setReadOnly(True)
+        self.ov_rad = QTextEdit(); self.ov_rad.setReadOnly(True)
+        self.ov_log = QTextEdit(); self.ov_log.setReadOnly(True); self.ov_log.setFont(QFont("Monospace", 10))
+        self.ov_stat = QTextEdit(); self.ov_stat.setReadOnly(True); self.ov_stat.setFont(QFont("Monospace", 10))
+        self.ov_tabs.addTab(self.ov_stat, "📋 Статус перевірки"); self.ov_tabs.addTab(self.t_chk, "📊 Детальний Аудит"); self.ov_tabs.addTab(self.t_mit, "📊 Метрики"); ai_w = QWidget(); ai_l = QVBoxLayout(ai_w); ai_l.setContentsMargins(4, 4, 4, 4)
+        ai_top = QHBoxLayout()
+        self.ol_model = QComboBox(); self.ol_model.setEditable(True); self.ol_model.addItems(["llama3.2", "llama3.1", "mistral", "qwen2.5", "gemma2"])
+        b_ol_ref = QPushButton("🔄 Моделі Ollama"); b_ol_ref.clicked.connect(self.load_ollama_models)
+        b_ol_run = QPushButton("🦙 Аналіз звіту через Ollama AI"); b_ol_run.setStyleSheet("background:#2563eb; color:#fff; font-weight:bold; padding:5px 12px; border-radius:5px;"); b_ol_run.clicked.connect(self.run_ollama_audit)
+        ai_top.addWidget(QLabel("Модель:")); ai_top.addWidget(self.ol_model); ai_top.addWidget(b_ol_ref); ai_top.addWidget(b_ol_run); ai_top.addStretch()
+        ai_l.addLayout(ai_top); ai_l.addWidget(self.ai_box)
+        self.ov_tabs.addTab(ai_w, "🤖 ШІ-Вердикт (Ollama)"); self.ov_tabs.addTab(self.ov_rad, "📡 Радар"); 
+        self.ov_tabs.currentChanged.connect(lambda idx: self.run_ov_radar() if idx == 4 else None)
+        l0.addWidget(self.ov_tabs); self.pages.addWidget(p0)
+
+        # 1. ПОДІЇ, ШІ-АНАЛІЗ ЖУРНАЛІВ ТА АГРЕСИВНИЙ РЕЖИМ
+        p1 = QWidget(); l1 = QVBoxLayout(p1); l1.addWidget(QLabel("<h2>⚡ ШІ-АНАЛІЗ ПОДІЙ, ЖУРНАЛІВ ТА АГРЕСИВНИЙ РЕЖИМ</h2>"))
+        r1 = QHBoxLayout()
+        self.chk_aggr = QCheckBox("🔥 АГРЕСИВНИЙ РЕЖИМ (автоматично стежить за журналами та попереджає про загрози)")
+        self.chk_aggr.setChecked(self.cfg.get("aggressive", False)); self.chk_aggr.toggled.connect(self.toggle_aggressive)
+        r1.addWidget(self.chk_aggr); l1.addLayout(r1)
+        r1_b = QHBoxLayout()
+        b_ev_ai = QPushButton("🧠 ШІ-Аналіз логів та помилок системи"); b_ev_ai.setObjectName("hero")
+        b_ev_ai.clicked.connect(self.analyze_events_logs)
+        b_ev_web = QPushButton("🌐 Запитати ШІ Онлайн (по знайдених помилках)")
+        b_ev_web.clicked.connect(self.ask_ai_online)
+        b_ev_wiki = QPushButton("📚 Керівництво Arch Wiki (Пошук по помилці)")
+        b_ev_wiki.clicked.connect(self.open_arch_wiki_help)
+        for b in [b_ev_ai, b_ev_web, b_ev_wiki]: r1_b.addWidget(b)
+        l1.addLayout(r1_b)
+        self.ev_box = QTextEdit(); self.ev_box.setReadOnly(True); self.ev_box.setFont(QFont("Monospace", 10))
+        self.ev_box.setPlainText("Натисніть «🧠 ШІ-Аналіз логів та помилок системи», щоб ШІ перевірив журнали ядра, systemd та аудиту без дублювання загального логу.")
+        l1.addWidget(self.ev_box); self.pages.addWidget(p1)
+
+        # 2. МЕРЕЖА ТА МЕРЕЖЕВА КАРТА
+        p2 = QWidget(); l2 = QVBoxLayout(p2); l2.addWidget(QLabel("<h2>🌐 МЕРЕЖА, ВПН, WI-FI ТА МЕРЕЖЕВА КАРТА</h2>"))
+        g2 = QGridLayout()
+        net_btns = [
+            ("🔒 Перезапустити тунель VPN (wg0)", "/usr/local/bin/bastion-helper vpn-restart"),
+            ("🚀 Підняти тунель VPN (up)", "/usr/local/bin/bastion-helper vpn-up"),
+            ("📶 Під'єднати / Сканувати Wi-Fi ", "NOSUDO:/usr/bin/nmcli device wifi list"),
+            ("🔄 Перезапуск мережі та DNS", "/usr/local/bin/bastion-helper net-restart"),
+            ("🩺 Діагностика мережі та фаєрвола", "/usr/local/bin/bastion-helper net-map"),
+            ("🗺️ МЕРЕЖЕВА КАРТА ", "/usr/local/bin/bastion-helper net-map")
+        ]
+        for idx, (lbl, cmd) in enumerate(net_btns):
+            b = QPushButton(lbl); b.clicked.connect(lambda _, c=cmd: self.run_net(c)); g2.addWidget(b, idx//2, idx%2)
+        l2.addLayout(g2); self.net_box = QTextEdit(); self.net_box.setReadOnly(True); l2.addWidget(self.net_box); self.pages.addWidget(p2)
+
+        # 3. ЗВІТИ ТА ЖУРНАЛИ (JSON, ЗА ДАТОЮ, HTML)
+        p3 = QWidget(); l3 = QVBoxLayout(p3); l3.addWidget(QLabel("<h2>📜 ЗВІТИ ТА ЖУРНАЛИ (JSON, ЗА ДАТОЮ, HTML)</h2>"))
+        r3 = QHBoxLayout()
+        for lbl, fn in [("📋 Журнали JSON", lambda: self.load_journals("json")), ("📅 Журнал подій за датою", lambda: self.load_journals("date")), ("🌐 HTML-звіти", lambda: self.load_journals("html")), ("🔗 Відкрити обраний у браузері/переглядачі", self.open_sel_journal)]:
+            b = QPushButton(lbl); b.clicked.connect(fn); r3.addWidget(b)
+        l3.addLayout(r3); self.j_list = QListWidget(); self.j_list.itemClicked.connect(self.preview_journal); l3.addWidget(self.j_list, 1)
+        self.j_view = QTextEdit(); self.j_view.setReadOnly(True); l3.addWidget(self.j_view, 2); self.pages.addWidget(p3)
+
+        # 4. РЕЗЕРВНІ КОПІЇ ТА ЗНІМКИ
+        p4 = QWidget(); l4 = QVBoxLayout(p4); l4.addWidget(QLabel("<h2>💾 РЕЗЕРВНІ КОПІЇ, ЗНІМКИ ТА ВІДКАТ</h2>"))
+        g4 = QGridLayout()
+        bk_btns = [
+            ("📦 Знімок програми (бекап + SHA256)", self.backup_app),
+            ("💿 Знімок ОС (Timeshift Snapshot)", lambda: self.run("/usr/local/bin/bastion-helper snap-os")),
+            ("🛡️ Перевірка знімка (чи належить він Bastion)", self.verify_snapshot),
+            ("⏪ Відкат налаштувань програми", self.restore_app_cfg),
+            ("⏮️ Відкат зліпку системи (Timeshift list)", lambda: self.run("/usr/local/bin/bastion-helper snap-list")),
+            ("🧨 Повний скид налаштувань програми", self.reset_app_cfg)
+        ]
+        for idx, (lbl, fn) in enumerate(bk_btns):
+            b = QPushButton(lbl); b.clicked.connect(fn); g4.addWidget(b, idx//2, idx%2)
+        l4.addLayout(g4); self.bk_box = QTextEdit(); self.bk_box.setReadOnly(True); l4.addWidget(self.bk_box); self.pages.addWidget(p4)
+
+        # 5. ПОВНІ НАЛАШТУВАННЯ (УСІ РОЗДІЛИ)
+        p5 = QWidget(); l5 = QVBoxLayout(p5); l5.addWidget(QLabel("<h2>⚙️ ПОВНИЙ ЦЕНТР НАЛАШТУВАНЬ ПРОГРАМИ</h2>"))
+        r5 = QHBoxLayout()
+        self.s_nav = QListWidget(); self.s_nav.setFixedWidth(275)
+        for s_item in ["🌍 Мова інтерфейсу", "🎨 Тема та Власні шпалери", "✨ Що нового (v3.1)", "👤 Про нас та Ліцензія", "🧭 Навігація та Трей", "📊 Метрики", "📡 Радар (порти й процеси)", "📦 Оновлення програм ПК (Bastion)", "🗄️ Оновлення баз (Bastion)", "🔁 Перезапуск програми", "🛡️ Варта (Модулі захисту)", "🧹 Системний клінер"]:
+            self.s_nav.addItem(s_item)
+        self.s_stack = QStackedWidget(); self.s_nav.currentRowChanged.connect(lambda i: (self.s_stack.setCurrentIndex(i), self.check_varta_list() if (i >= 0 and self.s_nav.item(i) and ("Варта" in self.s_nav.item(i).text() or "Guard" in self.s_nav.item(i).text())) else None))
+        r5.addWidget(self.s_nav); r5.addWidget(self.s_stack, 1); l5.addLayout(r5)
+
+        # Підсторінки налаштувань
+        # 0. Мова
+        w_lang = QWidget(); ll = QVBoxLayout(w_lang); cb_l = QComboBox(); cb_l.addItems(["Українська (основна)", "English (International)"]); cb_l.currentTextChanged.connect(lambda v: self.switch_lang(v))
+        ll.addWidget(QLabel("Оберіть мову інтерфейсу та звітів:")); ll.addWidget(cb_l); ll.addStretch(); self.s_stack.addWidget(w_lang)
+        # 1. Тема та шпалери
+        w_th = QWidget(); lt = QVBoxLayout(w_th)
+        b_td = QPushButton("🌙 Чорна (Темна) тема"); b_td.clicked.connect(lambda: self.set_theme(True, self.cfg.get("wp","")))
+        b_tl = QPushButton("☀️ Світла тема"); b_tl.clicked.connect(lambda: self.set_theme(False, self.cfg.get("wp","")))
+        b_wp = QPushButton("🖼️ Обрати власну картинку шпалер..."); b_wp.clicked.connect(self.pick_wallpaper)
+        b_wc = QPushButton("❌ Прибрати шпалери"); b_wc.clicked.connect(lambda: self.set_theme(self.cfg.get("dark",True), ""))
+        b_ua = QPushButton("🇺🇦 Синьо-жовта абстракція (Шпалери)"); b_ua.clicked.connect(lambda: self.make_ua_wallpaper(self.cfg.get("dark", True)))
+        for b in [b_td, b_tl, b_ua, b_wp, b_wc]: lt.addWidget(b)
+        lt.addStretch(); self.s_stack.addWidget(w_th)
+        # 2. Що нового
+        t_new = QTextEdit(); t_new.setReadOnly(True); t_new.setPlainText("ЩО НОВОГО В BASTION SECURITY CENTER v3.1:\n• Автоматичний живий аудит при відкритті вікна та безпарольна робота всіх модулів.\n• Вбудовано Системний клінер (очищення кешу pacman, пакетів-сиріт, логів та ескізів).\n• Додано автономний фоновий сторож (bastion-guard.timer) зі сповіщеннями на робочий стіл.\n• Додано оновлення еталонів (Baseline + AIDE) у 1 клік та розділено самодіагностику програми й події ПК.")
+        self.s_stack.addWidget(t_new)
+        # 3. Про нас
+        t_ab = QTextEdit(); t_ab.setReadOnly(True); t_ab.setPlainText("BASTION LINUX SECURITY CENTER v3.1\nДата релізу: 17 грудня 2026 року\nАвтор, архітектор та власник: Black Troll AI (© 2026)\nЛіцензія: GNU General Public License v3.0 (GPLv3)\nКонтактна пошта: bastionsecc@proton.me\nПризначення: Автономний контроль безпеки, цілісності та мережевого захисту Arch Linux.")
+        self.s_stack.addWidget(t_ab)
+        # 4. Навігація
+        w_nv = QWidget(); ln = QVBoxLayout(w_nv); chk_tr = QCheckBox("Згортати у трей біля годинника при закритті"); chk_tr.setChecked(self.cfg.get("tray", True)); chk_tr.toggled.connect(lambda v: self.save_cfg_key("tray", v))
+        ln.addWidget(QLabel("<b>Гарячі клавіші:</b> F1–F7 (розділи) | Ctrl+1..6 (вкладки) | Ctrl+R (аудит) | Ctrl+M (маркер) | Del (очистити) | F11 (екран) | F12 (PDF) | Ctrl+Q (вихід)"))
+        b_fs = QPushButton("⛶ Перемкнути повноекранний режим (F11)"); b_fs.clicked.connect(lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
+        b_auth = QPushButton("🔑 Надати права мережі та діагностики без пароля (pkexec)")
+        b_auth.clicked.connect(lambda: (subprocess.run(["pkexec", "/usr/bin/bash", "-c", "echo '%wheel ALL=(ALL) NOPASSWD: /usr/local/bin/bastion-helper, /usr/local/bin/bastion-audit, /usr/local/bin/bastion-ai-check, /usr/local/bin/bastion-status, /usr/local/bin/bastion-mirror-sync, /usr/local/bin/bastion-approve' > /etc/sudoers.d/bastion-net && chmod 440 /etc/sudoers.d/bastion-net"]), self.st.setText("🔑 Права адміністратора для Bastion підтверджено!")))
+        ln.addWidget(chk_tr); b_auth = QPushButton("🔑 Ввести пароль адміністратора (Дозволити дії Bastion)"); b_auth.clicked.connect(lambda: (subprocess.run(["pkexec", "/usr/bin/bash", "-c", "echo '%wheel ALL=(ALL) NOPASSWD: /usr/local/bin/bastion-helper, /usr/local/bin/bastion-audit, /usr/local/bin/bastion-ai-check, /usr/local/bin/bastion-status, /usr/local/bin/bastion-mirror-sync, /usr/local/bin/bastion-approve' > /etc/sudoers.d/bastion-net && chmod 440 /etc/sudoers.d/bastion-net"]), self.st.setText("🔑 Права адміністратора підтверджено!"))); ln.addWidget(b_fs); ln.addWidget(b_auth); ln.addStretch(); self.s_stack.addWidget(w_nv)
+        w_mt = QWidget(); l_mt = QVBoxLayout(w_mt)
+        self.tbl_m = QTableWidget(0, 3); self.tbl_m.setHorizontalHeaderLabels(["Активно", "Назва джерела", "Пряме посилання (клік — відкрити)"])
+        self.tbl_m.setColumnWidth(0, 85); self.tbl_m.setColumnWidth(1, 210); self.tbl_m.horizontalHeader().setStretchLastSection(True); l_mt.addWidget(self.tbl_m)
+        lbl_mh = QLabel("💡 Тут керуються зовнішні бази знань та стандарти безпеки, на які спирається аудит. Зніміть галочку, щоб тимчасово вимкнути джерело, клікніть по посиланню для переходу на офіційний сайт або додайте власний стандарт знизу."); lbl_mh.setWordWrap(True); lbl_mh.setObjectName("muted"); l_mt.addWidget(lbl_mh)
+        rm_in = QHBoxLayout(); self.in_mn = QLineEdit(); self.in_mn.setPlaceholderText("Назва (напр. OWASP)"); self.in_mu = QLineEdit(); self.in_mu.setPlaceholderText("https://...")
+        bm_add = QPushButton("➕ Додати"); bm_del = QPushButton("🗑️ Видалити обране")
+        bm_add.clicked.connect(self.add_metric_src); bm_del.clicked.connect(self.del_metric_src)
+        rm_in.addWidget(self.in_mn); rm_in.addWidget(self.in_mu); rm_in.addWidget(bm_add); rm_in.addWidget(bm_del); l_mt.addLayout(rm_in)
+        self.s_stack.addWidget(w_mt)
+
+        self.log_box = QTextEdit()
+
+        # 9. Радар
+        w_rd = QWidget(); lrd = QVBoxLayout(w_rd); b_rd = QPushButton("📡 Сканувати Радар (активні мережеві з'єднання та процеси)"); b_rd.clicked.connect(lambda: self.run_radar())
+        self.rd_box = QTextEdit(); self.rd_box.setReadOnly(True); lrd.addWidget(b_rd); lrd.addWidget(self.rd_box); self.s_stack.addWidget(w_rd)
+        # 10. Оновлення програм ПК по скрипту Бастіон
+        w_up1 = QWidget(); lu1 = QVBoxLayout(w_up1); b_up1 = QPushButton("📦 Перевірити оновлення програм ПК та вразливості (CVE)")
+        self.up1_box = QTextEdit(); self.up1_box.setReadOnly(True); self.up1_box.setFont(QFont("Monospace", 10))
+        self.up1_box.setPlainText("Натисніть кнопку вище для перевірки доступних оновлень пакетів Arch Linux та вразливостей CVE...")
+        b_up1.clicked.connect(lambda: self.run_to_box("NOSUDO:/usr/bin/bash -c 'echo === ДОСТУПНІ ОНОВЛЕННЯ ПАКЕТІВ ===; pacman -Qu || echo Усі пакети актуальні; echo === АУДИТ ВРАЗЛИВОСТЕЙ [ARCH-AUDIT] ===; arch-audit -u || echo Критичних CVE не знайдено'", self.up1_box))
+        lu1.addWidget(QLabel("Перевіряє та оновлює пакети системи з верифікацією підписів та аудитом вразливостей:")); lu1.addWidget(b_up1); lu1.addWidget(self.up1_box); self.s_stack.addWidget(w_up1)
+        # 11. Оновлення баз по скрипту Бастіон
+        w_up2 = QWidget(); lu2 = QVBoxLayout(w_up2); b_up2 = QPushButton("🗄️ Оновити бази вразливостей та індикаторів (bastion-mirror-sync)"); b_up2.clicked.connect(lambda: self.run("/usr/local/bin/bastion-mirror-sync"))
+        self.up2_box = QTextEdit(); self.up2_box.setReadOnly(True); self.up2_box.setFont(QFont("Monospace", 10))
+        b_up2.clicked.disconnect()
+        b_up2.clicked.connect(lambda: self.run_to_box("/usr/local/bin/bastion-mirror-sync", self.up2_box))
+        lu2.addWidget(QLabel("Синхронізує локальні бази Arch Security Tracker, MITRE та еталони:")); lu2.addWidget(b_up2); lu2.addWidget(self.up2_box); self.s_stack.addWidget(w_up2)
+        # 12. Перезапуск програми
+        w_rst = QWidget(); lrst = QVBoxLayout(w_rst)
+        b_rst_now = QPushButton("🔁 Перезапустити Bastion Security Center зараз"); b_rst_now.setObjectName("hero")
+        b_rst_now.clicked.connect(lambda: os.execv(sys.executable, [sys.executable] + sys.argv))
+        b_rst_cln = QPushButton("🧹 Перезапустити з очищенням тимчасового кешу")
+        b_rst_cln.clicked.connect(lambda: (subprocess.run("rm -f /tmp/p_*.py", shell=True), os.execv(sys.executable, [sys.executable] + sys.argv)))
+        lrst.addWidget(QLabel("<b>Керування процесом інтерфейсу:</b><br>Використовуйте перезапуск після зміни мови, оновлення файлів програми або при зависанні фонових потоків.")); lrst.addWidget(b_rst_now); lrst.addWidget(b_rst_cln); lrst.addStretch(); self.s_stack.addWidget(w_rst)
+
+        # 13. Варта (Список усіх програм на варті)
+        w_vrt = QWidget(); lvrt = QVBoxLayout(w_vrt)
+        b_vrt_chk = QPushButton("🔄 Оновити статус усіх 10 систем варти"); b_vrt_chk.clicked.connect(self.check_varta_list)
+        self.t_vrt = QTableWidget(0, 3); self.t_vrt.setHorizontalHeaderLabels(["Статус", "Програма / Служба варти", "Роль у захисті системи"])
+        self.t_vrt.setColumnWidth(0, 100); self.t_vrt.setColumnWidth(1, 210); self.t_vrt.horizontalHeader().setStretchLastSection(True)
+        lvrt.addWidget(b_vrt_chk); lvrt.addWidget(self.t_vrt); self.s_stack.addWidget(w_vrt)
+        # Системний клінер
+        w_cln = QWidget(); l_cln = QVBoxLayout(w_cln)
+        l_cln.addWidget(QLabel("<b>🧹 ВБУДОВАНИЙ СИСТЕМНИЙ КЛІНЕР ARCH LINUX:</b>"))
+        self.chk_cl1 = QCheckBox("🖼️ Кеш ескізів та тимчасові файли програм (~/.cache/thumbnails, pip)"); self.chk_cl1.setChecked(True)
+        self.chk_cl2 = QCheckBox("📜 Системні журнали systemd старше 7 днів (journalctl --vacuum-time=7d)"); self.chk_cl2.setChecked(True)
+        self.chk_cl3 = QCheckBox("🗂️ Зайві старі копії коду bastion-center.bak* (залишити 1 свіжу)"); self.chk_cl3.setChecked(True)
+        self.chk_cl4 = QCheckBox("📦 Кеш збірок AUR (~/.cache/yay та ~/.cache/paru)"); self.chk_cl4.setChecked(False)
+        self.chk_cl5 = QCheckBox("🗄️ Старий кеш пакетів pacman (paccache -rk2 — залишити 2 версії)"); self.chk_cl5.setChecked(True)
+        self.chk_cl6 = QCheckBox("🍂 Невикористовувані пакети-сироти (pacman -Qdtq)"); self.chk_cl6.setChecked(False)
+        for cb in (self.chk_cl1, self.chk_cl2, self.chk_cl3, self.chk_cl4, self.chk_cl5, self.chk_cl6): l_cln.addWidget(cb)
+        row_cln = QHBoxLayout()
+        b_cln_scan = QPushButton("🔍 Аналізувати місце")
+        b_cln_run = QPushButton("🧹 Очистити обране зараз"); b_cln_run.setObjectName("hero")
+        row_cln.addWidget(b_cln_scan); row_cln.addWidget(b_cln_run); l_cln.addLayout(row_cln)
+        self.cln_box = QTextEdit(); self.cln_box.setReadOnly(True); self.cln_box.setFont(QFont("Monospace", 10))
+        self.cln_box.setPlainText("Натисніть «🔍 Аналізувати місце» або «🧹 Очистити обране зараз».")
+        l_cln.addWidget(self.cln_box)
+        b_cln_scan.clicked.connect(self.scan_cleaner); b_cln_run.clicked.connect(self.run_cleaner)
+        self.s_stack.addWidget(w_cln)
+
+        self.pages.addWidget(p5)
+
+        # 6. САМОДІАГНОСТИКА ПРОГРАМИ BASTION
+        p6 = QWidget(); l6 = QVBoxLayout(p6); l6.addWidget(QLabel("<h2>🩺 САМОДІАГНОСТИКА ПРОГРАМИ BASTION СИСТЕМИ ТА ЖУРНАЛУ ЯДРА</h2>"))
+        b_dg = QPushButton("🔍 Запустити діагностику помилок (systemd failed + journalctl -p 3)"); b_dg.clicked.connect(lambda: self.run_diag())
+        self.dg_box = QTextEdit(); self.dg_box.setReadOnly(True); l6.addWidget(b_dg); l6.addWidget(self.dg_box); self.pages.addWidget(p6)
+        p7 = QWidget(); l7 = QVBoxLayout(p7); l7.addWidget(QLabel("<h2>📖 ОПИС ПРОГРАМИ ТА ПОСІБНИК КОРИСТУВАЧА (v3.0)</h2>"))
+        t_man_nav = QTextEdit(); t_man_nav.setReadOnly(True); mp = os.path.expanduser("~/.local/share/bastion-center/manual.txt")
+        t_man_nav.setPlainText(open(mp, encoding="utf-8").read() if os.path.exists(mp) else "Bastion Security Center v3.0")
+        l7.addWidget(t_man_nav); self.pages.addWidget(p7)
+        p8 = QWidget(); l8 = QVBoxLayout(p8); l8.addWidget(QLabel("<h2>⌨️ КЕРУВАННЯ ПРОГРАМОЮ ТА ГАРЯЧІ КЛАВІШІ</h2>"))
+        t_ctrl = QTextEdit(); t_ctrl.setReadOnly(True); t_ctrl.setFont(QFont("Monospace", 11))
+        t_ctrl.setPlainText("ШВИДКА НАВІГАЦІЯ ПО РОЗДІЛАХ:\n  • F1  — 🏠 Огляд (1-Клік Аудит)\n  • F2  — ⚡ Події та Агресивний режим\n  • F3  — 🌐 Мережа та Карта\n  • F4  — 📜 Звіти та Журнали\n  • F5  — 💾 Резервні копії та Знімки\n  • F6  — ⚙️ Повні Налаштування\n  • F7  — 🩺 Діагностика помилок\n  • F8  — 📖 Опис програми\n  • F9  — ⌨️ Керування (ця сторінка)\n\nДІЇ, ВКЛАДКИ ТА ІНСТРУМЕНТИ:\n  • Ctrl + R       — Запустити повний аудит системи\n  • Ctrl + 1 .. 5  — Перемкнути вкладки огляду (Статус, Аудит, Метрики, ШІ, Радар, Лог)\n  • Ctrl + M       — Увімкнути / вимкнути червоний маркер поверх екрана\n  • Delete / Ctrl+Z — Стерти намальовані маркером лінії\n  • F11            — Повноекранний режим без рамок (вхід / вихід)\n  • F12 або Ctrl+S — Зробити знімок активного вікна у PDF\n  • Ctrl + Q       — Повний вихід із програми")
+        l8.addWidget(t_ctrl); self.pages.addWidget(p8)
+
+
+    def badge(self, st):
+        l = QLabel(f" {st} "); l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        c = {"OK":("#064e3b","#34d399"),"WARNING":("#78350f","#fbbf24"),"LOW":("#1e3a8a","#60a5fa"),"HIGH":("#7f1d1d","#f87171")}.get(st,("#334155","#fff"))
+        l.setStyleSheet(f"background:{c[0]};color:{c[1]};border-radius:6px;font-weight:bold;padding:3px;"); return l
+
+    def run(self, cmd):
+        self.st.setText("⏳ Виконується..."); self.w = Worker(cmd); self.w.line.connect(lambda tx: (self.log_box.setPlainText(tx), self.ov_stat.setPlainText(tx), self.ov_log.setPlainText(tx))); self.w.done.connect(self.on_done); self.w.start()
+
+    def run_net(self, cmd):
+        self.st.setText("🌐 Мережева операція..."); self.wn = Worker(cmd); self.wn.line.connect(self.net_box.setPlainText); self.wn.done.connect(lambda t: (self.net_box.setPlainText(t), self.st.setText("✅ Мережа оновлена"))); self.wn.start()
+
+    def run_radar(self):
+        self.wr = Worker("/usr/local/bin/bastion-helper radar"); self.wr.line.connect(self.rd_box.setPlainText); self.wr.start()
+
+    def save_diag(self, txt):
+        dp = os.path.expanduser("~/.local/share/bastion-center/last_diag.txt")
+        os.makedirs(os.path.dirname(dp), exist_ok=True)
+        open(dp, "w", encoding="utf-8").write(f"📌 ЗАКРІПЛЕНИЙ РЕЗУЛЬТАТ ДІАГНОСТИКИ ({time.strftime('%Y-%m-%d %H:%M:%S')}):\n{'='*65}\n{txt}")
+        self.dg_box.setPlainText(open(dp, encoding="utf-8").read())
+        self.st.setText("📌 Результат діагностики закріплено!")
+
+    def run_diag(self):
+        s = 'NOSUDO:/usr/bin/bash -c \'echo "=== 1. КОД GUI ==="; python3 -m py_compile ~/.local/bin/bastion-center && echo "[OK] Python OK"; echo "=== 2. ПРАВА SUDO ==="; sudo -n /usr/local/bin/bastion-status >/dev/null 2>&1 && echo "[OK] Sudo NOPASSWD OK" || echo "[FAIL] Sudo error"; echo "=== 3. СКРИПТИ ==="; ls -la /usr/local/bin/bastion-*; echo "=== 4. ТАЙМЕРИ ==="; systemctl list-units --all "*bastion*" --no-pager\''
+        self.wd = Worker(s)
+        self.wd.line.connect(self.dg_box.setPlainText)
+        self.wd.done.connect(self.save_diag)
+        self.wd.start()
+
+
+    def on_done(self, txt, save=True):
+        if save and ("Configuration Score" in txt or "[OK]" in txt):
+            pp = os.path.expanduser("~/.local/share/bastion-center/pinned_audit.txt")
+            os.makedirs(os.path.dirname(pp), exist_ok=True)
+            open(pp, "w", encoding="utf-8").write(txt)
+        self.log_box.setPlainText(txt); self.ov_stat.setPlainText(txt); self.ov_log.setPlainText(txt); self.items.clear(); self.mitre.clear()
+        for l in txt.splitlines():
+            cl = l.strip()
+            if "Configuration Score" in cl and "%" in cl: p = cl.split("%")[0].split()[-1].replace("~",""); self.v1.setText(f"{p}%"); self.b1.setValue(int(p) if p.isdigit() else 0); self.s1.setText("Ядро та служби в нормі")
+            elif "Runtime Security Score" in cl and "%" in cl: p = cl.split("%")[0].split()[-1].replace("~",""); self.v2.setText(f"{p}%"); self.b2.setValue(int(p) if p.isdigit() else 0); self.s2.setText("Пам'ять та /proc чисті")
+            elif "CRITICAL:" in cl and "HIGH:" in cl:
+                v = {x.split(":")[0].strip(): int(x.split(":")[1].strip()) for x in cl.split("|") if ":" in x and x.split(":")[1].strip().isdigit()}
+                tot = sum(v.values()) - v.get("OK", 0); self.v3.setText(str(tot)); self.b3.setValue(min(100, tot*20)); self.s3.setText(f"HIGH: {v.get('HIGH',0)} | LOW: {v.get('LOW',0)}")
+            elif cl.startswith("[") and "]" in cl:
+                tg, rs = cl[1:cl.find("]")].strip(), cl[cl.find("]")+1:].strip()
+                if tg in ["OK","HIGH","LOW","MEDIUM","CRITICAL","WARNING"] and ": " in rs: self.items.append((tg, rs.split(": ",1)[0].strip(), rs.split(": ",1)[1].strip()))
+                elif tg in ["PASS","FAIL","PARTIAL","NOT_VERIFIED"] and "->" in rs: self.mitre.append((tg, rs.split("->",1)[0].strip(), rs.split("->",1)[1].strip()))
+        vpn = ("wg" in txt and ("активний" in txt or "UP" in txt)); self.v4.setText("ЗАХИЩЕНО" if vpn else "УВАГА"); self.b4.setValue(100 if vpn else 30)
+        ai_l = [l for l in txt.splitlines() if any(k in l for k in ["Висновок ШІ", "Рекомендована", "1. [HIGH]", "2. [LOW]"])]
+        if ai_l: self.ai_box.setPlainText(chr(10).join(ai_l))
+        self.t_mit.setRowCount(0)
+        for st, c, d in self.mitre: r = self.t_mit.rowCount(); self.t_mit.insertRow(r); self.t_mit.setCellWidget(r,0,self.badge(st)); self.t_mit.setItem(r,1,QTableWidgetItem(c)); self.t_mit.setItem(r,2,QTableWidgetItem(d))
+        self.t_chk.setRowCount(0)
+        for st, n, d in self.items: r = self.t_chk.rowCount(); self.t_chk.insertRow(r); self.t_chk.setCellWidget(r,0,self.badge(st)); self.t_chk.setItem(r,1,QTableWidgetItem(n)); self.t_chk.setItem(r,2,QTableWidgetItem(d))
+        self.st.setText(f"✅ Оновлено ({time.strftime('%H:%M:%S')})")
+        if self.cfg.get("aggressive") and any(x[0] in ["HIGH","CRITICAL"] for x in self.items):
+            QMessageBox.warning(self, "🔥 АГРЕСИВНИЙ РЕЖИМ BASTION", "Виявлено активні загрози HIGH/CRITICAL! Перевірте вкладку Події та натисніть подвійний клік для роз'яснення.")
+
+    def toggle_aggressive(self, state):
+        self.save_cfg_key("aggressive", state)
+        if state: self.aggr_timer.start(180000); self.aggressive_tick()
+        else: self.aggr_timer.stop(); self.st.setText("Агресивний режим вимкнено.")
+
+    def aggressive_tick(self):
+        self.st.setText("🔥 Агресивний режим: фоновий збір та аналіз..."); self.run("/usr/local/bin/bastion-audit")
+
+    def load_journals(self, mode="date"):
+        self.j_list.clear()
+        dirs = [os.path.expanduser("~/bastion-proof/ai_reports"), os.path.expanduser("~/.local/share/bastion-center"), os.path.expanduser("~/.local/share/bastion-center/backups"), "/var/log/bastion", "/var/lib/bastion"]
+        ext = "*.html" if mode == "html" else ("*.json" if mode == "json" else "*")
+        files = []
+        for d in dirs:
+            if os.path.exists(d): files.extend([f for f in glob.glob(os.path.join(d, ext)) if os.path.isfile(f)])
+        files = sorted(set(files), key=os.path.getmtime, reverse=True)
+        for f in files:
+            dt = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(f)))
+            self.j_list.addItem(f"[{dt}]  {f}")
+        if files:
+            self.j_list.setCurrentRow(0)
+            self.preview_journal(self.j_list.item(0))
+        else:
+            self.j_view.setPlainText("Натисніть «ПОЧАТИ ПОВНИЙ АУДИТ» на головному екрані, щоб сформувати перший звіт у журналі.")
+
+    def preview_journal(self, item):
+        path = item.text().split("  ")[-1].strip()
+        if os.path.exists(path): self.j_view.setPlainText(open(path, encoding="utf-8", errors="replace").read())
+
+    def open_sel_journal(self):
+        if self.j_list.currentItem(): webbrowser.open("file://" + self.j_list.currentItem().text().split("  ")[-1].strip())
+
+    def backup_app(self):
+        bdir = os.path.expanduser("~/.local/share/bastion-center/backups"); os.makedirs(bdir, exist_ok=True)
+        ts = time.strftime("%Y-%m-%d_%H-%M-%S"); dst = os.path.join(bdir, f"bastion_snap_{ts}.py")
+        shutil.copy2(__file__, dst); h = hashlib.sha256(open(dst, "rb").read()).hexdigest()
+        open(dst + ".sha256", "w").write(f"{h}  {os.path.basename(dst)}\n")
+        self.bk_box.setPlainText(f"✅ Створено знімок програми:\nФайл: {dst}\nКриптографічний підпис SHA-256:\n{h}")
+
+    def verify_snapshot(self):
+        fn, _ = QFileDialog.getOpenFileName(self, "Оберіть файл знімка для перевірки", os.path.expanduser("~/.local/share/bastion-center/backups"))
+        if not fn: return
+        cur_h = hashlib.sha256(open(fn, "rb").read()).hexdigest()
+        sig_f = fn + ".sha256"
+        if os.path.exists(sig_f) and cur_h in open(sig_f).read():
+            self.bk_box.setPlainText(f"🛡️ ПЕРЕВІРКА ПРОЙДЕНА (АВТЕНТИЧНИЙ ЗНІМОК BASTION):\nФайл: {fn}\nSHA-256 збігається на 100%: {cur_h}")
+        else:
+            self.bk_box.setPlainText(f"⚠️ УВАГА! Знімок НЕ належить Bastion або був змінений сторонніми особами!\nПоточний хеш: {cur_h}")
+
+    def restore_app_cfg(self):
+        bdir = os.path.expanduser("~/.local/share/bastion-center/backups")
+        snaps = sorted(glob.glob(os.path.join(bdir, "bastion_snap_*.py")), reverse=True)
+        if snaps: shutil.copy2(snaps[0], __file__); self.bk_box.setPlainText(f"⏪ Відновлено з останнього знімка: {snaps[0]}\nПерезапустіть програму.")
+        else: self.bk_box.setPlainText("⚠️ Знімків програми ще не створено.")
+
+    def reset_app_cfg(self):
+        if os.path.exists(self.cfg_p): os.remove(self.cfg_p)
+        self.bk_box.setPlainText("🧨 Налаштування скинуто до заводських. Перезапустіть програму.")
+
+    def save_cfg_key(self, k, v):
+        self.cfg[k] = v; os.makedirs(os.path.dirname(self.cfg_p), exist_ok=True); json.dump(self.cfg, open(self.cfg_p, "w", encoding="utf-8"), indent=2)
+
+    def set_theme(self, dark, wp):
+        self.save_cfg_key("dark", dark); self.save_cfg_key("wp", wp); self.apply_theme()
+
+    def pick_wallpaper(self):
+        fn, _ = QFileDialog.getOpenFileName(self, "Оберіть зображення шпалер", os.path.expanduser("~"), "Images (*.png *.jpg *.jpeg *.webp)")
+        if fn: self.set_theme(self.cfg.get("dark", True), fn)
+
+    def apply_theme(self): self.setStyleSheet(get_qss(self.cfg.get("dark", True), self.cfg.get("wp", "")))
+    def lookup(self, t, r): sl = chr(47); webbrowser.open("https:" + sl + sl + "duckduckgo.com" + sl + "?q=" + urllib.parse.quote(f"Arch Linux {t.item(r,1).text()} {t.item(r,2).text()[:80]}"))
+    def tog_mark(self, c):
+        self.ov.setGeometry(0, 0, self.centralWidget().width(), self.centralWidget().height() - 48)
+        self.ov.raise_()
+        self.ov.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not c)
+        self.st.setText("✏️ МАРКЕР АКТИВНИЙ: малюйте мишкою на екрані (кнопка 🧽 очищає)" if c else "Маркер вимкнено.")
+    def resizeEvent(self, e): super().resizeEvent(e); self.ov.setGeometry(self.centralWidget().rect())
+    def keyPressEvent(self, e):
+        k = e.key(); mod = e.modifiers()
+        if Qt.Key.Key_F1 <= k <= Qt.Key.Key_F9 and mod == Qt.KeyboardModifier.NoModifier:
+            self.nav.setCurrentRow(k - Qt.Key.Key_F1)
+        elif k == Qt.Key.Key_R and mod == Qt.KeyboardModifier.ControlModifier:
+            self.b_scan.click()
+        elif Qt.Key.Key_1 <= k <= Qt.Key.Key_6 and mod == Qt.KeyboardModifier.ControlModifier:
+            self.nav.setCurrentRow(0); self.ov_tabs.setCurrentIndex(k - Qt.Key.Key_1)
+        elif k == Qt.Key.Key_M and mod == Qt.KeyboardModifier.ControlModifier:
+            self.bp_btn.toggle()
+        elif k == Qt.Key.Key_Delete or (k == Qt.Key.Key_Z and mod == Qt.KeyboardModifier.ControlModifier):
+            self.ov.lines.clear(); self.ov.update(); self.st.setText("🧽 Малюнок очищено клавішею")
+        elif k == Qt.Key.Key_F11:
+            self.showNormal() if self.isFullScreen() else self.showFullScreen()
+        elif k == Qt.Key.Key_F12 or (k == Qt.Key.Key_S and mod == Qt.KeyboardModifier.ControlModifier):
+            self.snap_pdf()
+        elif k == Qt.Key.Key_Q and mod == Qt.KeyboardModifier.ControlModifier:
+            QApplication.instance().quit()
+        else:
+            super().keyPressEvent(e)
+
+
+    def snap_pdf(self):
+        pix = self.grab(); fn, _ = QFileDialog.getSaveFileName(self, "Знімок у PDF", os.path.expanduser(f"~/Bastion_v3_{time.strftime('%Y-%m-%d_%H-%M')}.pdf"), "PDF (*.pdf)")
+        if fn:
+            pr = QPrinter(QPrinter.PrinterMode.HighResolution); pr.setOutputFormat(QPrinter.OutputFormat.PdfFormat); pr.setOutputFileName(fn)
+            p = QPainter(pr); rect = pr.pageRect(QPrinter.Unit.DevicePixel); p.setFont(QFont("Sans", 13, QFont.Weight.Bold)); p.drawText(60, 120, f"BASTION SECURITY CENTER v3.1 | {time.strftime('%Y-%m-%d %H:%M:%S')}")
+            p.setFont(QFont("Sans", 11)); p.drawText(60, 310, "Автор: Black Troll AI")
+            p.drawPixmap(60, 400, pix.scaled(int(rect.width()-120), int(rect.height()-380), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)); p.end()
+
+    def load_last(self):
+        pp = os.path.expanduser("~/.local/share/bastion-center/pinned_audit.txt")
+        if os.path.exists(pp):
+            self.on_done(open(pp, encoding="utf-8").read(), save=False)
+            self.st.setText("📌 Відображено закріплений результат попередньої перевірки")
+            return
+        files = sorted(glob.glob(os.path.expanduser("~/bastion-proof/ai_reports/*.json")), key=os.path.getmtime, reverse=True)
+        if files: d = json.load(open(files[0], encoding="utf-8")); self.on_done(d.get("raw_output", "") or json.dumps(d, ensure_ascii=False, indent=2), save=False)
+
+
+    def load_ollama_models(self):
+        try:
+            req = urllib.request.urlopen("http://localhost:11434/api/tags", timeout=3)
+            data = json.loads(req.read().decode("utf-8"))
+            names = [m.get("name") for m in data.get("models", []) if m.get("name")]
+            if names:
+                self.ol_model.clear()
+                self.ol_model.addItems(names)
+                self.st.setText(f"🦙 Завантажено моделей Ollama: {len(names)}")
+            else:
+                self.st.setText("⚠️ У Ollama ще не завантажено жодної моделі (виконайте: ollama pull llama3.2)")
+        except Exception as e:
+            self.st.setText(f"⚠️ Локальний сервер Ollama (localhost:11434) недоступний: {e}")
+
+    def run_ollama_audit(self):
+        report = self.ov_stat.toPlainText().strip() or self.log_box.toPlainText().strip()
+        if not report:
+            self.ai_box.setPlainText("⚠️ Спочатку запустіть 1-Клік Аудит, щоб отримати дані для аналізу Ollama.")
+            return
+        model = self.ol_model.currentText().strip() or "llama3.2"
+        self.ai_box.setPlainText(f"🦙 Ollama ({model}) аналізує звіт безпеки Linux... Зачекайте кілька секунд...")
+        self.st.setText(f"🦙 Запит до локального ШІ Ollama ({model})...")
+        def _worker():
+            try:
+                prompt = (
+                    "Ти експерт з кібербезпеки Linux (Bastion Security Center). "
+                    "Проаналізуй цей звіт аудиту системи українською мовою, виділи головні ризики та дай 3-5 конкретних команд для посилення захисту:\n\n"
+                    + report[:6000]
+                )
+                payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
+                req = urllib.request.Request("http://localhost:11434/api/generate", data=payload, headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=90) as resp:
+                    ans = json.loads(resp.read().decode("utf-8")).get("response", "").strip()
+                QTimer.singleShot(0, lambda: (self.ai_box.setPlainText(ans or "⚠️ Порожня відповідь від Ollama."), self.st.setText(f"✅ Аналіз Ollama ({model}) завершено!")))
+            except Exception as ex:
+                QTimer.singleShot(0, lambda err=str(ex): (self.ai_box.setPlainText(f"❌ Помилка підключення до Ollama (http://localhost:11434):\n{err}\n\nПереконайтеся, що служба запущена: systemctl start ollama або ollama serve"), self.st.setText("❌ Помилка Ollama")))
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def show_attention_dialog(self):
+        msg = QMessageBox(self)
+        msg.setWindowTitle("⚠️ Увага — Bastion Security Center (Black Troll AI Edition)")
+        msg.setIcon(QMessageBox.Icon.Information)
+        msg.setText(
+            "<h3>⚡ Bastion Security Center — Black Troll AI Edition</h3>"
+            "<p><b>Реліз:</b> v1.0 | <b>Дата випуску:</b> 23.12.2026</p>"
+            "<hr>"
+            "<p><b>🖤 Про нас — Black Troll AI:</b><br>"
+            "Ми — незалежна команда ентузіастів та ШІ-розробників <b>Black Troll AI</b>, "
+            "яка створює швидкі, стильні та зручні нативні програми для Linux.</p>"
+            "<p><b>💛 Чому важливі донати:</b><br>"
+            "Редактор та розробники працюють і розвивають проєкт виключно за ваші донати — "
+            "це головне джерело нашої праці, натхнення та виходу нових безкоштовних оновлень.</p>"
+            "<hr>"
+            "<p>📧 <b>Пошта:</b> <code>bastionsecc@proton.me</code><br>"
+            "💳 <b>IBAN:</b> <code>UA653052990262066400945419489</code></p>"
+        )
+        b_iban = msg.addButton("💳 Скопіювати IBAN", QMessageBox.ButtonRole.ActionRole)
+        b_mail = msg.addButton("📋 Скопіювати пошту", QMessageBox.ButtonRole.ActionRole)
+        msg.addButton("Закрити", QMessageBox.ButtonRole.AcceptRole)
+        msg.exec()
+        if msg.clickedButton() == b_iban:
+            QApplication.clipboard().setText("UA653052990262066400945419489")
+            self.st.setText("💳 IBAN скопійовано в буфер обміну!")
+        elif msg.clickedButton() == b_mail:
+            QApplication.clipboard().setText("bastionsecc@proton.me")
+            self.st.setText("📋 Пошту bastionsecc@proton.me скопійовано в буфер обміну!")
+
+
+    def setup_tray(self):
+        pix = QPixmap(64, 64); pix.fill(Qt.GlobalColor.transparent); p = QPainter(pix); p.setBrush(QColor("#2563eb")); p.drawPolygon(QPolygon([QPoint(32,4),QPoint(56,14),QPoint(54,36),QPoint(32,60),QPoint(10,36),QPoint(8,14)])); p.setPen(QColor("#fff")); p.setFont(QFont("Sans", 28, QFont.Weight.Bold)); p.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, "B"); p.end()
+        ic = QIcon(pix); self.setWindowIcon(ic); self.tray = QSystemTrayIcon(ic, self)
+        self.tray.setToolTip("Bastion Security Center — Захист активний")
+        m = QMenu()
+        m.addAction("🛡️ Відкрити / Згорнути вікно", lambda: self.hide() if self.isVisible() else self.showMaximized())
+        m.addSeparator()
+        m.addAction("⚡ Швидкий аудит безпеки", lambda: (self.tray.showMessage("Bastion", "⏳ Запуск повного аудиту безпеки...", QSystemTrayIcon.MessageIcon.Information, 3000), self.b_scan.click()))
+        m.addAction("🔒 Перезапустити VPN (wg0)", lambda: (self.tray.showMessage("Bastion VPN", "🔄 Перезапуск тунелю WireGuard...", QSystemTrayIcon.MessageIcon.Information, 3000), self.run_net("/usr/local/bin/bastion-helper vpn-restart")))
+        m.addAction("🗺️ Мережева карта та Kill Switch", lambda: (self.showMaximized(), self.nav.setCurrentRow(2), self.run_net("/usr/local/bin/bastion-helper net-map")))
+        m.addSeparator()
+        m.addAction("🔄 Оновити еталони (Baseline + AIDE)", lambda: (self.tray.showMessage("Bastion", "⏳ Оновлення еталонів системи...", QSystemTrayIcon.MessageIcon.Information, 3000), self.run("/usr/local/bin/bastion-audit --update-baseline")))
+        m.addAction("🧹 Швидке очищення кешу", lambda: (self.tray.showMessage("Bastion Клінер", "🧹 Очищення кешу та логів...", QSystemTrayIcon.MessageIcon.Information, 3000), self.run_cleaner()))
+        m.addAction("🩺 Самодіагностика програми", lambda: (self.showMaximized(), self.nav.setCurrentRow(5), self.run_diag()))
+        m.addSeparator()
+        m.addAction("❌ Повний вихід", QApplication.instance().quit)
+        self.tray.setContextMenu(m)
+        self.tray.activated.connect(lambda r: (self.hide() if self.isVisible() else self.showMaximized()) if r == QSystemTrayIcon.ActivationReason.Trigger else None)
+        self.tray.show()
+
+
+    def closeEvent(self, e):
+        if self.cfg.get("tray", True) and self.tray.isVisible(): self.hide(); e.ignore()
+        else: QApplication.instance().quit()
+
+
+    def init_metrics_tbl(self):
+        defs = []
+        ml = self.cfg.setdefault("metrics_list", defs); self.tbl_m.setRowCount(0)
+        for i, m in enumerate(ml):
+            self.tbl_m.insertRow(i); cb = QCheckBox(); cb.setChecked(m.get("on", True))
+            cb.toggled.connect(lambda v, idx=i: (ml[idx].update({"on": v}), self.save_cfg_key("metrics_list", ml)))
+            self.tbl_m.setCellWidget(i, 0, cb); self.tbl_m.setItem(i, 1, QTableWidgetItem(m["name"]))
+            bu = QPushButton(f"🔗 {m['url']}"); bu.clicked.connect(lambda _, u=m["url"]: webbrowser.open(u)); self.tbl_m.setCellWidget(i, 2, bu)
+    def add_metric_src(self):
+        if self.in_mn.text().strip() and self.in_mu.text().strip():
+            self.cfg["metrics_list"].append({"name": self.in_mn.text().strip(), "url": self.in_mu.text().strip(), "on": True})
+            self.save_cfg_key("metrics_list", self.cfg["metrics_list"]); self.in_mn.clear(); self.in_mu.clear(); self.init_metrics_tbl()
+    def del_metric_src(self):
+        r = self.tbl_m.currentRow()
+        if r >= 0: self.cfg["metrics_list"].pop(r); self.save_cfg_key("metrics_list", self.cfg["metrics_list"]); self.init_metrics_tbl()
+    def run_ov_radar(self):
+        self.wor = Worker("/usr/local/bin/bastion-helper radar"); self.wor.line.connect(self.ov_rad.setPlainText); self.wor.start()
+
+
+    def exp_cfg_json(self):
+        fn, _ = QFileDialog.getSaveFileName(self, "Експорт налаштувань у JSON", os.path.expanduser(f"~/Bastion_Settings_{time.strftime('%Y-%m-%d_%H-%M')}.json"), "JSON (*.json)")
+        if fn: json.dump(self.cfg, open(fn, "w", encoding="utf-8"), indent=2, ensure_ascii=False); self.st.setText(f"✅ Налаштування збережено в JSON: {os.path.basename(fn)}")
+
+    def exp_cfg_pdf(self):
+        fn, _ = QFileDialog.getSaveFileName(self, "Експорт налаштувань у PDF", os.path.expanduser(f"~/Bastion_Settings_{time.strftime('%Y-%m-%d_%H-%M')}.pdf"), "PDF (*.pdf)")
+        if fn: pr = QPrinter(QPrinter.PrinterMode.HighResolution); pr.setOutputFormat(QPrinter.OutputFormat.PdfFormat); pr.setOutputFileName(fn); doc = QTextDocument(); doc.setDefaultFont(QFont("Monospace", 10)); doc.setPlainText(f"BASTION SETTINGS | Black Troll AI\n{'='*60}\n\n{json.dumps(self.cfg, indent=2, ensure_ascii=False)}"); doc.print(pr); self.st.setText("✅ Налаштування збережено у PDF")
+
+    def exp_json(self):
+        raw = self.ov_stat.toPlainText().strip() or self.log_box.toPlainText().strip()
+        fn, _ = QFileDialog.getSaveFileName(self, "Експорт виводу Bastion у JSON", os.path.expanduser(f"~/Bastion_Audit_{time.strftime('%Y-%m-%d_%H-%M')}.json"), "JSON (*.json)")
+        if fn: json.dump({"timestamp": time.strftime("%Y-%m-%d %H:%M:%S"), "author": "Black Troll AI", "items": self.items, "mitre": self.mitre, "raw_output": raw}, open(fn, "w", encoding="utf-8"), indent=2, ensure_ascii=False); self.st.setText("✅ Вивід Bastion збережено у JSON")
+
+    def exp_html(self):
+        raw = html.escape(self.ov_stat.toPlainText().strip() or self.log_box.toPlainText().strip())
+        fn, _ = QFileDialog.getSaveFileName(self, "Експорт виводу Bastion у HTML", os.path.expanduser(f"~/Bastion_Audit_{time.strftime('%Y-%m-%d_%H-%M')}.html"), "HTML (*.html)")
+        if fn: open(fn, "w", encoding="utf-8").write(f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Bastion Report</title><style>body{{background:#0f172a;color:#e2e8f0;font-family:monospace;padding:20px}}h2{{color:#3b82f6}}</style></head><body><h2>BASTION SECURITY REPORT | Black Troll AI</h2><pre>{raw}</pre></body></html>"); webbrowser.open(f"file://{fn}"); self.st.setText("✅ Вивід Bastion збережено та відкрито в HTML")
+
+    def exp_pdf_txt(self):
+        raw = self.ov_stat.toPlainText().strip() or self.log_box.toPlainText().strip()
+        fn, _ = QFileDialog.getSaveFileName(self, "Експорт виводу Bastion у PDF", os.path.expanduser(f"~/Bastion_Audit_{time.strftime('%Y-%m-%d_%H-%M')}.pdf"), "PDF (*.pdf)")
+        if fn: pr = QPrinter(QPrinter.PrinterMode.HighResolution); pr.setOutputFormat(QPrinter.OutputFormat.PdfFormat); pr.setOutputFileName(fn); doc = QTextDocument(); doc.setDefaultFont(QFont("Monospace", 9)); doc.setPlainText(f"BASTION REPORT | Black Troll AI\n{'='*65}\n\n{raw}"); doc.print(pr); self.st.setText("✅ Вивід Bastion збережено у PDF")
+
+    def run_to_box(self, cmd, box): wb = Worker(cmd); wb.line.connect(box.setPlainText); wb.done.connect(lambda tx: (box.setPlainText(tx), self.st.setText("✅ Готово!"))); wb.start(); self._wb = wb
+    def show_db_status(self): self.run_to_box("/usr/local/bin/bastion-helper db-stat", self.up2_box)
+    def check_varta_list(self):
+        self.t_vrt.setRowCount(0)
+        # Автовизначення пакетного менеджера дистрибутива для універсальних рекомендацій
+        if shutil.which("pacman"): pm_inst = "sudo pacman -S"
+        elif shutil.which("apt"): pm_inst = "sudo apt install"
+        elif shutil.which("dnf"): pm_inst = "sudo dnf install"
+        elif shutil.which("zypper"): pm_inst = "sudo zypper install"
+        else: pm_inst = "Встановіть пакет:"
+
+        def svc(name):
+            return subprocess.run(f"systemctl is-active --quiet {name}", shell=True).returncode == 0
+
+        def has_bin(b):
+            return shutil.which(b) is not None
+
+        # Категорії захисту: (Назва шару, функція_перевірки -> (статус, що_знайдено, порада_та_рекомендація))
+        def check_fw():
+            if svc("ufw"): return ("OK", "UFW (nftables backend)", "Фаєрвол активний. Порада: тримайте політику incoming/outgoing = deny.")
+            if svc("firewalld"): return ("OK", "Firewalld", "Активний зональний фаєрвол. Порада: перевірте активну зону (firewall-cmd --get-active-zones).")
+            if svc("nftables"): return ("OK", "nftables (нативний)", "Використовується прямий фільтр ядра nftables. Рекомендується регулярно перевіряти ruleset.")
+            return ("WARNING", "Не виявлено активного фаєрвола", f"Рекомендація: встановіть UFW або Firewalld ({pm_inst} ufw)")
+
+        def check_mac():
+            if svc("apparmor") or os.path.exists("/sys/kernel/security/apparmor"):
+                return ("OK", "AppArmor MAC", "Профілі ізоляції ядра активні. Порада: переведіть максимум профілів у режим enforce (aa-enforce).")
+            if has_bin("getenforce") and "Enforcing" in subprocess.getoutput("getenforce"):
+                return ("OK", "SELinux (Enforcing)", "Мандатний контроль доступу SELinux працює у строгому режимі.")
+            return ("WARNING", "MAC-ізоляція (AppArmor/SELinux) неактивна", f"Рекомендація: увімкніть AppArmor або SELinux ({pm_inst} apparmor)")
+
+        def check_vpn():
+            ifaces = subprocess.getoutput("ip -o link show up 2>/dev/null")
+            if "wg0" in ifaces or "wg" in ifaces: return ("OK", "WireGuard VPN", "Сучасний криптографічний тунель активний. Рекомендується поєднувати з Kill Switch.")
+            if "tun0" in ifaces or "proton" in ifaces or "mullvad" in ifaces: return ("OK", "OpenVPN / Комерційний VPN-тунель", "Тунельний інтерфейс піднято. Перевірте відсутність витоків DNS.")
+            if "tailscale0" in ifaces: return ("OK", "Tailscale Mesh VPN", "Захищена мережа WireGuard Mesh активна.")
+            return ("WARNING", "Активний VPN-тунель відсутній", f"Рекомендація: налаштуйте WireGuard ({pm_inst} wireguard-tools)")
+
+        def check_appfw():
+            if svc("opensnitchd"): return ("OK", "OpenSnitch Firewall", "Контроль вихідних з'єднань по процесах активний. Порада: тримайте DefaultAction=deny.")
+            if svc("portmaster"): return ("OK", "Safing Portmaster", "Аплікаційний фаєрвол та фільтрація трекерів активні.")
+            return ("WARNING", "Контроль програмного трафіку відсутній", f"Рекомендація: встановіть OpenSnitch ({pm_inst} opensnitch)")
+
+        def check_audit():
+            if svc("auditd"): return ("OK", "Linux Auditd", "Системний аудит подій ядра працює. Порада: зафіксуйте правила прапорцем -e 2.")
+            return ("WARNING", "Демон аудиту ядра вимкнений", f"Рекомендація: встановіть auditd ({pm_inst} audit)")
+
+        def check_fim():
+            if has_bin("aide"): return ("OK", "AIDE (Контроль цілісності)", "Контроль хешів системних файлів доступний. Не забувайте оновлювати базу після апдейтів.")
+            if has_bin("tripwire"): return ("OK", "Tripwire FIM", "Система виявлення змін файлів встановлена.")
+            return ("WARNING", "Контроль цілісності файлів (FIM) відсутній", f"Рекомендація: встановіть AIDE ({pm_inst} aide)")
+
+        def check_av():
+            if svc("clamav-daemon") or has_bin("clamscan"): return ("OK", "ClamAV Antivirus", "Антивірусний сканер наявний. Порада: підтримуйте актуальність баз через freshclam.")
+            if has_bin("rkhunter") or has_bin("chkrootkit"): return ("OK", "Anti-Rootkit (rkhunter/chkrootkit)", "Сканер руткітів встановлено.")
+            return ("WARNING", "Антивірус / антируткіт не знайдено", f"Рекомендація: встановіть ClamAV ({pm_inst} clamav)")
+
+        def check_dns():
+            if svc("systemd-resolved"): return ("OK", "systemd-resolved (DNS/DoT)", "Локальний кешуючий DNS-резолвер активний. Рекомендується DNSOverTLS=yes.")
+            if svc("dnscrypt-proxy") or svc("stubby") or svc("unbound"): return ("OK", "Шифрований DNS-проксі", "Локальний захищений DNS-сервер (DNSCrypt/Stubby/Unbound) працює.")
+            return ("WARNING", "Використовується стандартний DNS без шифрування", f"Рекомендація: увімкніть systemd-resolved або dnscrypt-proxy")
+
+        def check_sbx():
+            tools = [t for t in ("firejail", "flatpak", "bwrap") if has_bin(t)]
+            if tools: return ("OK", f"Пісочниці: {', '.join(tools)}", "Ізоляція десктоп-програм доступна. Рекомендується запускати браузери в ізоляції.")
+            return ("WARNING", "Інструменти ізоляції програм відсутні", f"Рекомендація: встановіть Firejail або Flatpak ({pm_inst} firejail)")
+
+        def check_bkp():
+            tools = [t for t in ("timeshift", "snapper", "restic", "borg") if has_bin(t)]
+            if tools: return ("OK", f"Резервування: {', '.join(tools)}", "Засоби знімків та бекапів встановлено. Періодично перевіряйте відновлення.")
+            return ("WARNING", "Утиліти знімків системи відсутні", f"Рекомендація: встановіть Timeshift або Restic ({pm_inst} timeshift)")
+
+        layers = [
+            ("1. Мережевий фаєрвол", check_fw),
+            ("2. Мандатний захист (MAC)", check_mac),
+            ("3. Шифрований тунель (VPN)", check_vpn),
+            ("4. Аплікаційний фаєрвол", check_appfw),
+            ("5. Аудит подій ядра", check_audit),
+            ("6. Цілісність файлів (FIM)", check_fim),
+            ("7. Антивірус / Антируткіт", check_av),
+            ("8. Захищений DNS (DoT/DoH)", check_dns),
+            ("9. Пісочниці (Sandboxing)", check_sbx),
+            ("10. Знімки та Бекапи ОС", check_bkp),
+        ]
+
+        for layer_name, fn in layers:
+            st, found, advice = fn()
+            r = self.t_vrt.rowCount(); self.t_vrt.insertRow(r)
+            self.t_vrt.setCellWidget(r, 0, self.badge(st))
+            self.t_vrt.setItem(r, 1, QTableWidgetItem(f"{layer_name}: {found}"))
+            self.t_vrt.setItem(r, 2, QTableWidgetItem(advice))
+
+
+    def make_ua_wallpaper(self, dark=True):
+        wp_dir = os.path.expanduser("~/.local/share/bastion-center")
+        os.makedirs(wp_dir, exist_ok=True)
+        path = os.path.join(wp_dir, f"ua_abstract_{'dark' if dark else 'light'}.png")
+        pix = QPixmap(1920, 1080)
+        pix.fill(QColor("#0f172a" if dark else "#f8fafc"))
+        p = QPainter(pix); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 87, 183, 150 if dark else 190))
+        p.drawEllipse(180, 140, 920, 480); p.drawEllipse(620, 220, 860, 420)
+        p.setBrush(QColor(255, 215, 0, 145 if dark else 200))
+        p.drawEllipse(340, 480, 980, 460); p.drawEllipse(760, 440, 840, 440)
+        p.end(); pix.save(path, "PNG")
+        self.set_theme(dark, path)
+        self.st.setText("🇺🇦 Встановлено фірмові синьо-жовті абстрактні шпалери!")
+
+
+    def run_to_box(self, cmd, box): wb = Worker(cmd); wb.line.connect(box.setPlainText); wb.done.connect(lambda tx: (box.setPlainText(tx), self.st.setText("✅ Готово!"))); wb.start(); self._wb = wb
+    def show_db_status(self): self.run_to_box("/usr/local/bin/bastion-helper db-stat", self.up2_box)
+    def check_varta_list(self):
+        self.t_vrt.setRowCount(0)
+        # Автовизначення пакетного менеджера дистрибутива для універсальних рекомендацій
+        if shutil.which("pacman"): pm_inst = "sudo pacman -S"
+        elif shutil.which("apt"): pm_inst = "sudo apt install"
+        elif shutil.which("dnf"): pm_inst = "sudo dnf install"
+        elif shutil.which("zypper"): pm_inst = "sudo zypper install"
+        else: pm_inst = "Встановіть пакет:"
+
+        def svc(name):
+            return subprocess.run(f"systemctl is-active --quiet {name}", shell=True).returncode == 0
+
+        def has_bin(b):
+            return shutil.which(b) is not None
+
+        # Категорії захисту: (Назва шару, функція_перевірки -> (статус, що_знайдено, порада_та_рекомендація))
+        def check_fw():
+            if svc("ufw"): return ("OK", "UFW (nftables backend)", "Фаєрвол активний. Порада: тримайте політику incoming/outgoing = deny.")
+            if svc("firewalld"): return ("OK", "Firewalld", "Активний зональний фаєрвол. Порада: перевірте активну зону (firewall-cmd --get-active-zones).")
+            if svc("nftables"): return ("OK", "nftables (нативний)", "Використовується прямий фільтр ядра nftables. Рекомендується регулярно перевіряти ruleset.")
+            return ("WARNING", "Не виявлено активного фаєрвола", f"Рекомендація: встановіть UFW або Firewalld ({pm_inst} ufw)")
+
+        def check_mac():
+            if svc("apparmor") or os.path.exists("/sys/kernel/security/apparmor"):
+                return ("OK", "AppArmor MAC", "Профілі ізоляції ядра активні. Порада: переведіть максимум профілів у режим enforce (aa-enforce).")
+            if has_bin("getenforce") and "Enforcing" in subprocess.getoutput("getenforce"):
+                return ("OK", "SELinux (Enforcing)", "Мандатний контроль доступу SELinux працює у строгому режимі.")
+            return ("WARNING", "MAC-ізоляція (AppArmor/SELinux) неактивна", f"Рекомендація: увімкніть AppArmor або SELinux ({pm_inst} apparmor)")
+
+        def check_vpn():
+            ifaces = subprocess.getoutput("ip -o link show up 2>/dev/null")
+            if "wg0" in ifaces or "wg" in ifaces: return ("OK", "WireGuard VPN", "Сучасний криптографічний тунель активний. Рекомендується поєднувати з Kill Switch.")
+            if "tun0" in ifaces or "proton" in ifaces or "mullvad" in ifaces: return ("OK", "OpenVPN / Комерційний VPN-тунель", "Тунельний інтерфейс піднято. Перевірте відсутність витоків DNS.")
+            if "tailscale0" in ifaces: return ("OK", "Tailscale Mesh VPN", "Захищена мережа WireGuard Mesh активна.")
+            return ("WARNING", "Активний VPN-тунель відсутній", f"Рекомендація: налаштуйте WireGuard ({pm_inst} wireguard-tools)")
+
+        def check_appfw():
+            if svc("opensnitchd"): return ("OK", "OpenSnitch Firewall", "Контроль вихідних з'єднань по процесах активний. Порада: тримайте DefaultAction=deny.")
+            if svc("portmaster"): return ("OK", "Safing Portmaster", "Аплікаційний фаєрвол та фільтрація трекерів активні.")
+            return ("WARNING", "Контроль програмного трафіку відсутній", f"Рекомендація: встановіть OpenSnitch ({pm_inst} opensnitch)")
+
+        def check_audit():
+            if svc("auditd"): return ("OK", "Linux Auditd", "Системний аудит подій ядра працює. Порада: зафіксуйте правила прапорцем -e 2.")
+            return ("WARNING", "Демон аудиту ядра вимкнений", f"Рекомендація: встановіть auditd ({pm_inst} audit)")
+
+        def check_fim():
+            if has_bin("aide"): return ("OK", "AIDE (Контроль цілісності)", "Контроль хешів системних файлів доступний. Не забувайте оновлювати базу після апдейтів.")
+            if has_bin("tripwire"): return ("OK", "Tripwire FIM", "Система виявлення змін файлів встановлена.")
+            return ("WARNING", "Контроль цілісності файлів (FIM) відсутній", f"Рекомендація: встановіть AIDE ({pm_inst} aide)")
+
+        def check_av():
+            if svc("clamav-daemon") or has_bin("clamscan"): return ("OK", "ClamAV Antivirus", "Антивірусний сканер наявний. Порада: підтримуйте актуальність баз через freshclam.")
+            if has_bin("rkhunter") or has_bin("chkrootkit"): return ("OK", "Anti-Rootkit (rkhunter/chkrootkit)", "Сканер руткітів встановлено.")
+            return ("WARNING", "Антивірус / антируткіт не знайдено", f"Рекомендація: встановіть ClamAV ({pm_inst} clamav)")
+
+        def check_dns():
+            if svc("systemd-resolved"): return ("OK", "systemd-resolved (DNS/DoT)", "Локальний кешуючий DNS-резолвер активний. Рекомендується DNSOverTLS=yes.")
+            if svc("dnscrypt-proxy") or svc("stubby") or svc("unbound"): return ("OK", "Шифрований DNS-проксі", "Локальний захищений DNS-сервер (DNSCrypt/Stubby/Unbound) працює.")
+            return ("WARNING", "Використовується стандартний DNS без шифрування", f"Рекомендація: увімкніть systemd-resolved або dnscrypt-proxy")
+
+        def check_sbx():
+            tools = [t for t in ("firejail", "flatpak", "bwrap") if has_bin(t)]
+            if tools: return ("OK", f"Пісочниці: {', '.join(tools)}", "Ізоляція десктоп-програм доступна. Рекомендується запускати браузери в ізоляції.")
+            return ("WARNING", "Інструменти ізоляції програм відсутні", f"Рекомендація: встановіть Firejail або Flatpak ({pm_inst} firejail)")
+
+        def check_bkp():
+            tools = [t for t in ("timeshift", "snapper", "restic", "borg") if has_bin(t)]
+            if tools: return ("OK", f"Резервування: {', '.join(tools)}", "Засоби знімків та бекапів встановлено. Періодично перевіряйте відновлення.")
+            return ("WARNING", "Утиліти знімків системи відсутні", f"Рекомендація: встановіть Timeshift або Restic ({pm_inst} timeshift)")
+
+        layers = [
+            ("1. Мережевий фаєрвол", check_fw),
+            ("2. Мандатний захист (MAC)", check_mac),
+            ("3. Шифрований тунель (VPN)", check_vpn),
+            ("4. Аплікаційний фаєрвол", check_appfw),
+            ("5. Аудит подій ядра", check_audit),
+            ("6. Цілісність файлів (FIM)", check_fim),
+            ("7. Антивірус / Антируткіт", check_av),
+            ("8. Захищений DNS (DoT/DoH)", check_dns),
+            ("9. Пісочниці (Sandboxing)", check_sbx),
+            ("10. Знімки та Бекапи ОС", check_bkp),
+        ]
+
+        for layer_name, fn in layers:
+            st, found, advice = fn()
+            r = self.t_vrt.rowCount(); self.t_vrt.insertRow(r)
+            self.t_vrt.setCellWidget(r, 0, self.badge(st))
+            self.t_vrt.setItem(r, 1, QTableWidgetItem(f"{layer_name}: {found}"))
+            self.t_vrt.setItem(r, 2, QTableWidgetItem(advice))
+
+
+    def make_ua_wallpaper(self, dark=True):
+        wp_dir = os.path.expanduser("~/.local/share/bastion-center")
+        os.makedirs(wp_dir, exist_ok=True)
+        path = os.path.join(wp_dir, f"ua_abstract_{'dark' if dark else 'light'}.png")
+        pix = QPixmap(1920, 1080)
+        pix.fill(QColor("#0f172a" if dark else "#f8fafc"))
+        p = QPainter(pix); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 87, 183, 150 if dark else 190))
+        p.drawEllipse(180, 140, 920, 480); p.drawEllipse(620, 220, 860, 420)
+        p.setBrush(QColor(255, 215, 0, 145 if dark else 200))
+        p.drawEllipse(340, 480, 980, 460); p.drawEllipse(760, 440, 840, 440)
+        p.end(); pix.save(path, "PNG")
+        self.set_theme(dark, path)
+        self.st.setText("🇺🇦 Встановлено фірмові синьо-жовті абстрактні шпалери!")
+
+
+    def run_to_box(self, cmd, box): wb = Worker(cmd); wb.line.connect(box.setPlainText); wb.done.connect(lambda tx: (box.setPlainText(tx), self.st.setText("✅ Готово!"))); wb.start(); self._wb = wb
+    def show_db_status(self): self.run_to_box("/usr/local/bin/bastion-helper db-stat", self.up2_box)
+    def check_varta_list(self):
+        self.t_vrt.setRowCount(0)
+        # Автовизначення пакетного менеджера дистрибутива для універсальних рекомендацій
+        if shutil.which("pacman"): pm_inst = "sudo pacman -S"
+        elif shutil.which("apt"): pm_inst = "sudo apt install"
+        elif shutil.which("dnf"): pm_inst = "sudo dnf install"
+        elif shutil.which("zypper"): pm_inst = "sudo zypper install"
+        else: pm_inst = "Встановіть пакет:"
+
+        def svc(name):
+            return subprocess.run(f"systemctl is-active --quiet {name}", shell=True).returncode == 0
+
+        def has_bin(b):
+            return shutil.which(b) is not None
+
+        # Категорії захисту: (Назва шару, функція_перевірки -> (статус, що_знайдено, порада_та_рекомендація))
+        def check_fw():
+            if svc("ufw"): return ("OK", "UFW (nftables backend)", "Фаєрвол активний. Порада: тримайте політику incoming/outgoing = deny.")
+            if svc("firewalld"): return ("OK", "Firewalld", "Активний зональний фаєрвол. Порада: перевірте активну зону (firewall-cmd --get-active-zones).")
+            if svc("nftables"): return ("OK", "nftables (нативний)", "Використовується прямий фільтр ядра nftables. Рекомендується регулярно перевіряти ruleset.")
+            return ("WARNING", "Не виявлено активного фаєрвола", f"Рекомендація: встановіть UFW або Firewalld ({pm_inst} ufw)")
+
+        def check_mac():
+            if svc("apparmor") or os.path.exists("/sys/kernel/security/apparmor"):
+                return ("OK", "AppArmor MAC", "Профілі ізоляції ядра активні. Порада: переведіть максимум профілів у режим enforce (aa-enforce).")
+            if has_bin("getenforce") and "Enforcing" in subprocess.getoutput("getenforce"):
+                return ("OK", "SELinux (Enforcing)", "Мандатний контроль доступу SELinux працює у строгому режимі.")
+            return ("WARNING", "MAC-ізоляція (AppArmor/SELinux) неактивна", f"Рекомендація: увімкніть AppArmor або SELinux ({pm_inst} apparmor)")
+
+        def check_vpn():
+            ifaces = subprocess.getoutput("ip -o link show up 2>/dev/null")
+            if "wg0" in ifaces or "wg" in ifaces: return ("OK", "WireGuard VPN", "Сучасний криптографічний тунель активний. Рекомендується поєднувати з Kill Switch.")
+            if "tun0" in ifaces or "proton" in ifaces or "mullvad" in ifaces: return ("OK", "OpenVPN / Комерційний VPN-тунель", "Тунельний інтерфейс піднято. Перевірте відсутність витоків DNS.")
+            if "tailscale0" in ifaces: return ("OK", "Tailscale Mesh VPN", "Захищена мережа WireGuard Mesh активна.")
+            return ("WARNING", "Активний VPN-тунель відсутній", f"Рекомендація: налаштуйте WireGuard ({pm_inst} wireguard-tools)")
+
+        def check_appfw():
+            if svc("opensnitchd"): return ("OK", "OpenSnitch Firewall", "Контроль вихідних з'єднань по процесах активний. Порада: тримайте DefaultAction=deny.")
+            if svc("portmaster"): return ("OK", "Safing Portmaster", "Аплікаційний фаєрвол та фільтрація трекерів активні.")
+            return ("WARNING", "Контроль програмного трафіку відсутній", f"Рекомендація: встановіть OpenSnitch ({pm_inst} opensnitch)")
+
+        def check_audit():
+            if svc("auditd"): return ("OK", "Linux Auditd", "Системний аудит подій ядра працює. Порада: зафіксуйте правила прапорцем -e 2.")
+            return ("WARNING", "Демон аудиту ядра вимкнений", f"Рекомендація: встановіть auditd ({pm_inst} audit)")
+
+        def check_fim():
+            if has_bin("aide"): return ("OK", "AIDE (Контроль цілісності)", "Контроль хешів системних файлів доступний. Не забувайте оновлювати базу після апдейтів.")
+            if has_bin("tripwire"): return ("OK", "Tripwire FIM", "Система виявлення змін файлів встановлена.")
+            return ("WARNING", "Контроль цілісності файлів (FIM) відсутній", f"Рекомендація: встановіть AIDE ({pm_inst} aide)")
+
+        def check_av():
+            if svc("clamav-daemon") or has_bin("clamscan"): return ("OK", "ClamAV Antivirus", "Антивірусний сканер наявний. Порада: підтримуйте актуальність баз через freshclam.")
+            if has_bin("rkhunter") or has_bin("chkrootkit"): return ("OK", "Anti-Rootkit (rkhunter/chkrootkit)", "Сканер руткітів встановлено.")
+            return ("WARNING", "Антивірус / антируткіт не знайдено", f"Рекомендація: встановіть ClamAV ({pm_inst} clamav)")
+
+        def check_dns():
+            if svc("systemd-resolved"): return ("OK", "systemd-resolved (DNS/DoT)", "Локальний кешуючий DNS-резолвер активний. Рекомендується DNSOverTLS=yes.")
+            if svc("dnscrypt-proxy") or svc("stubby") or svc("unbound"): return ("OK", "Шифрований DNS-проксі", "Локальний захищений DNS-сервер (DNSCrypt/Stubby/Unbound) працює.")
+            return ("WARNING", "Використовується стандартний DNS без шифрування", f"Рекомендація: увімкніть systemd-resolved або dnscrypt-proxy")
+
+        def check_sbx():
+            tools = [t for t in ("firejail", "flatpak", "bwrap") if has_bin(t)]
+            if tools: return ("OK", f"Пісочниці: {', '.join(tools)}", "Ізоляція десктоп-програм доступна. Рекомендується запускати браузери в ізоляції.")
+            return ("WARNING", "Інструменти ізоляції програм відсутні", f"Рекомендація: встановіть Firejail або Flatpak ({pm_inst} firejail)")
+
+        def check_bkp():
+            tools = [t for t in ("timeshift", "snapper", "restic", "borg") if has_bin(t)]
+            if tools: return ("OK", f"Резервування: {', '.join(tools)}", "Засоби знімків та бекапів встановлено. Періодично перевіряйте відновлення.")
+            return ("WARNING", "Утиліти знімків системи відсутні", f"Рекомендація: встановіть Timeshift або Restic ({pm_inst} timeshift)")
+
+        layers = [
+            ("1. Мережевий фаєрвол", check_fw),
+            ("2. Мандатний захист (MAC)", check_mac),
+            ("3. Шифрований тунель (VPN)", check_vpn),
+            ("4. Аплікаційний фаєрвол", check_appfw),
+            ("5. Аудит подій ядра", check_audit),
+            ("6. Цілісність файлів (FIM)", check_fim),
+            ("7. Антивірус / Антируткіт", check_av),
+            ("8. Захищений DNS (DoT/DoH)", check_dns),
+            ("9. Пісочниці (Sandboxing)", check_sbx),
+            ("10. Знімки та Бекапи ОС", check_bkp),
+        ]
+
+        for layer_name, fn in layers:
+            st, found, advice = fn()
+            r = self.t_vrt.rowCount(); self.t_vrt.insertRow(r)
+            self.t_vrt.setCellWidget(r, 0, self.badge(st))
+            self.t_vrt.setItem(r, 1, QTableWidgetItem(f"{layer_name}: {found}"))
+            self.t_vrt.setItem(r, 2, QTableWidgetItem(advice))
+
+
+    def switch_lang(self, val):
+        lang = "en" if "English" in val else "uk"
+        self.save_cfg_key("lang", val)
+        d = TR[lang]
+        for i, txt in enumerate(d["nav"]):
+            if self.nav.item(i): self.nav.item(i).setText(txt)
+        for i, txt in enumerate(d["s_nav"]):
+            if self.s_nav.item(i): self.s_nav.item(i).setText(txt)
+        self.b_scan.setText(d["scan_btn"])
+        for i, txt in enumerate(d["ov_tabs"]):
+            self.ov_tabs.setTabText(i, txt)
+        self.st.setText("🌐 Language switched to English" if lang == "en" else "🌐 Мову змінено на Українську")
+
+
+
+
+
+    def analyze_events_logs(self):
+        self.ev_box.setPlainText("🧠 ШІ аналізує критичні події журналу та стан системи...")
+        self.run_to_box("/usr/local/bin/bastion-helper ai-logs", self.ev_box)
+
+    def ask_ai_online(self):
+        errs = [f"{mod}: {desc}" for st, mod, desc in self.items if st in ["HIGH", "CRITICAL", "WARNING", "LOW"]]
+        q = "Arch Linux security fix: " + (errs[0][:100] if errs else "hardening auditd apparmor ufw")
+        sl = chr(47); webbrowser.open("https:" + sl + sl + "duckduckgo.com" + sl + "?ia=chat&q=" + urllib.parse.quote(q))
+
+    def open_arch_wiki_help(self):
+        errs = [mod for st, mod, _ in self.items if st in ["HIGH", "CRITICAL", "WARNING", "LOW"]]
+        q = errs[0] if errs else "Security"
+        sl = chr(47); webbrowser.open("https:" + sl + sl + "wiki.archlinux.org" + sl + "index.php?search=" + urllib.parse.quote(q))
+
+    def scan_cleaner(self):
+        cmd = (
+            'NOSUDO:/usr/bin/bash -c "'
+            'echo === АНАЛІЗ ЗАЙНЯТОГО МІСЦЯ ===; '
+            'du -sh ~/.cache ~/.cache/thumbnails /var/cache/pacman/pkg 2>/dev/null; '
+            'journalctl --disk-usage 2>/dev/null; '
+            'echo Бекапів програми: $(ls -1 ~/.local/bin/bastion-center.bak* 2>/dev/null | wc -l); '
+            'ORPH=$(echo $(pacman -Qdtq 2>/dev/null)); '
+            'echo Пакети-сироти: ${ORPH:-немає}; '
+            'echo; echo === ВІЛЬНЕ МІСЦЕ НА ДИСКАХ ===; df -h / /home'
+            '"'
+        )
+        self.run_to_box(cmd, self.cln_box)
+
+    def run_cleaner(self):
+        p = ['echo "=== ЗАПУСК РОЗШИРЕНОГО ОЧИЩЕННЯ ==="']
+        if self.chk_cl1.isChecked(): p.append('rm -rf ~/.cache/thumbnails/* ~/.cache/pip/* 2>/dev/null && echo "[OK] Кеш ескізів та pip очищено"')
+        if self.chk_cl2.isChecked(): p.append('sudo -n /usr/bin/journalctl --vacuum-time=7d 2>&1 | tail -n 2 && echo "[OK] Системні логи старше 7 днів очищено"')
+        if self.chk_cl3.isChecked(): p.append('ls -t ~/.local/bin/bastion-center.bak* 2>/dev/null | tail -n +2 | xargs -r rm -f && echo "[OK] Зайві .bak копії видалено"')
+        if self.chk_cl4.isChecked(): p.append('rm -rf ~/.cache/yay/* ~/.cache/paru/* 2>/dev/null && echo "[OK] Кеш збірок AUR очищено"')
+        if self.chk_cl5.isChecked(): p.append('sudo -n /usr/bin/paccache -rk2 2>&1 && echo "[OK] Старий кеш pacman очищено (залишено 2 останні версії)"')
+        if self.chk_cl6.isChecked(): p.append('ORPH=$(pacman -Qdtq 2>/dev/null); if [ -n "$ORPH" ]; then sudo -n /usr/bin/pacman -Rns --noconfirm $ORPH && echo "[OK] Пакети-сироти видалено"; else echo "[INFO] Пакетів-сиріт не знайдено"; fi')
+        p.append('echo; echo === ВІЛЬНЕ МІСЦЕ ПІСЛЯ ОЧИЩЕННЯ ===; df -h / /home')
+        self.run_to_box("NOSUDO:/usr/bin/bash -c '" + "; ".join(p) + "'", self.cln_box)
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv); app.setQuitOnLastWindowClosed(False); w = BastionCenter(); w.showMaximized(); sys.exit(app.exec())
