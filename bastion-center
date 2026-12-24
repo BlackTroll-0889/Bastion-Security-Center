@@ -158,13 +158,8 @@ class BastionCenter(QMainWindow):
         self.ov_log = QTextEdit(); self.ov_log.setReadOnly(True); self.ov_log.setFont(QFont("Monospace", 10))
         self.ov_stat = QTextEdit(); self.ov_stat.setReadOnly(True); self.ov_stat.setFont(QFont("Monospace", 10))
         self.ov_tabs.addTab(self.ov_stat, "📋 Статус перевірки"); self.ov_tabs.addTab(self.t_chk, "📊 Детальний Аудит"); self.ov_tabs.addTab(self.t_mit, "📊 Метрики"); ai_w = QWidget(); ai_l = QVBoxLayout(ai_w); ai_l.setContentsMargins(4, 4, 4, 4)
-        ai_top = QHBoxLayout()
-        self.ol_model = QComboBox(); self.ol_model.setEditable(True); self.ol_model.addItems(["llama3.2", "llama3.1", "mistral", "qwen2.5", "gemma2"])
-        b_ol_ref = QPushButton("🔄 Моделі Ollama"); b_ol_ref.clicked.connect(self.load_ollama_models)
-        b_ol_run = QPushButton("🦙 Аналіз звіту через Ollama AI"); b_ol_run.setStyleSheet("background:#2563eb; color:#fff; font-weight:bold; padding:5px 12px; border-radius:5px;"); b_ol_run.clicked.connect(self.run_ollama_audit)
-        ai_top.addWidget(QLabel("Модель:")); ai_top.addWidget(self.ol_model); ai_top.addWidget(b_ol_ref); ai_top.addWidget(b_ol_run); ai_top.addStretch()
-        ai_l.addLayout(ai_top); ai_l.addWidget(self.ai_box)
-        self.ov_tabs.addTab(ai_w, "🤖 ШІ-Вердикт (Ollama)"); self.ov_tabs.addTab(self.ov_rad, "📡 Радар"); 
+        ai_l.addWidget(self.ai_box)
+        self.ov_tabs.addTab(ai_w, "🤖 ШІ-Вердикт"); self.ov_tabs.addTab(self.ov_rad, "📡 Радар"); 
         self.ov_tabs.currentChanged.connect(lambda idx: self.run_ov_radar() if idx == 4 else None)
         l0.addWidget(self.ov_tabs); self.pages.addWidget(p0)
 
