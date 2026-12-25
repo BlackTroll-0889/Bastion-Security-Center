@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+import subprocess
+import time
+import json
+import urllib.request
+import datetime
+import os
+import re
+import hashlib
+import select
+
+OLLAMA_BASE = "http://127.0.0.1:11434"
+DATA_DIR = os.path.expanduser("~/.local/share/bastion")
+CACHE_DIR = os.path.expanduser("~/.cache")
+os.makedirs(DATA_DIR, exist_ok=True)
+os.makedirs(CACHE_DIR, exist_ok=True)
+
+EVENTS_FILE = os.path.join(DATA_DIR, "events.jsonl")
+CURSOR_FILE = os.path.join(CACHE_DIR, "bastion_radar.cursor")
+
+SUMMARY_INTERVAL = 900       # 15 хвилин для зведення помірних подій
+CRIT_COOLDOWN = 300          # 5 хвилин групування однакових критичних повторів
+
+def save_cursor(cursor):
+    if cursor:
+        with open(CURSOR_FILE, "w", encoding="utf-8") as f:
+            f.write(cursor.strip())
+
+def load_cursor():
+    try:
+        with open(CURSOR_FILE, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return None
+
+def append_event(record):
+    with open(EVENTS_FILE, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+def notify(title, body, urgency="normal", timeout=10000, icon="security-medium"):
+    subprocess.run([
+        "notify-send", "-u", urgency, "-t", str(timeout),
+        "-h", "string:x-canonical-private-synchronous:bastion-radar",
+        "-i", icon, title, body
+    ], stderr=subprocess.DEVNULL)
+
+def get_best_model():
+    try:
+        req = urllib.request.urlopen(f"{OLLAMA_BASE}/api/tags", timeout=1.5)
+        data = json.loads(req.read().decode())
+        models = [m["name"] for m in data.get("models", [])]
+        if not models:
+            return None
+        for pref in ["qwen", "llama3", "mistral", "gemma"]:
+            for m in models:
+                if pref in m.lower():
+                    return m
+        return models[0]
+    except Exception:
+        return None
+
+def ask_ollama_hint(reason, source, message):
+    model = get_best_model()
+    if not model:
+        return "Локальний ШІ недоступний (запис збережено в журнал)."
+    prompt = (
+        f"Ти помічник аналізу логів Arch Linux. Причина пріоритету: {reason}.\n"
+        f"Джерело: {source}\nЗапис: {message}\n\n"
+        f"Дай коротку підказку (1-2 речення українською), що перевірити. "
+        f"Не стверджуй про злом без доказів."
+    )
+    payload = json.dumps({
+        "model": model,
+        "prompt": prompt,
+        "stream": False,
+        "options": {"temperature": 0.2, "num_predict": 110}
+    }).encode()
+    try:
+        req = urllib.request.Request(
+            f"{OLLAMA_BASE}/api/generate",
+            data=payload,
+            headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            res = json.loads(resp.read().decode())
+            return res.get("response", "").strip()
+    except Exception:
+        return "Підказка ШІ не отримана (таймаут або служба вимкнена)."
+
+def classify_strict(source, message):
+    msg_low = message.lower()
+    src_low = source.lower()
+
+    # Ігноруємо фоновий шум для сповіщень (але зберігаємо в журнал як LOW)
+    if any(noise in msg_low for noise in ["224.0.0.1", "ufw audit", "inhibiting other than idle", "screensaver"]):
+        return "LOW", "Фоновий мережевий або сесійний шум"
+
+    # Чіткі ознаки CRITICAL (без загального слова Failed)
+    if "ufw block" in msg_low and "in=enp" in msg_low:
+        return "CRITICAL", "Зовнішнє заблоковане підключення (UFW BLOCK)"
+    if "apparmor=\"denied\"" in msg_low:
+        return "CRITICAL", "Блокування порушення профілю AppArmor"
+    if "new usb device found" in msg_low:
+        return "CRITICAL", "Підключено новий USB-пристрій"
+    if any(k in msg_low for k in ["segfault at", "out of memory: killed process", "wg0: link down"]):
+        return "CRITICAL", "Аварійна подія ядра або втрата тунелю wg0"
+    if "authentication failure" in msg_low or "failed password" in msg_low:
+        return "CRITICAL", "Невдала спроба автентифікації"
+
+    # Помірно важливі події (MODERATE) — накопичуються у 15-хвилинне зведення
+    if "command=" in msg_low and "bastion-live-radar" not in msg_low:
+        return "MODERATE", "Виконання команди через sudo"
+    if src_low == "systemd" and any(k in msg_low for k in ["started ", "stopped ", "entered 'failed' state"]):
+        if "bastion-live-radar" not in msg_low:
+            return "MODERATE", "Зміна стану системної служби"
+
+    return "LOW", "Стандартний системний запис"
+
+def make_signature(source, message):
+    clean = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "IP", message)
+    clean = re.sub(r"SPT=\d+", "SPT=*", clean)
+    clean = re.sub(r"\[\d+\]", "[]", clean)
+    raw = f"{source}:{clean}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+def start_journal_stream():
+    cmd = ["journalctl", "--follow", "--output=json", "--no-pager"]
+    cursor = load_cursor()
+    if cursor:
+        cmd.extend(["--after-cursor", cursor])
+    else:
+        cmd.extend(["-n", "20"])
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+
+def main():
+    proc = start_journal_stream()
+    moderate_buffer = []
+    crit_history = {}  # sig -> {"last_notified": ts, "suppressed": count}
+    last_summary_ts = time.time()
+
+    while True:
+        # Перевірка, чи не завершився потік journalctl
+        if proc.poll() is not None:
+            time.sleep(2)
+            proc = start_journal_stream()
+
+        rlist, _, _ = select.select([proc.stdout], [], [], 2.0)
+        now = time.time()
+
+        if rlist:
+            raw_line = proc.stdout.readline()
+            if raw_line:
+                try:
+                    entry = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+
+                cursor = entry.get("__CURSOR")
+                source = entry.get("SYSLOG_IDENTIFIER") or entry.get("_COMM") or "system"
+                message = str(entry.get("MESSAGE", "")).strip()
+                ts_usec = entry.get("__REALTIME_TIMESTAMP")
+                if ts_usec:
+                    dt = datetime.datetime.fromtimestamp(int(ts_usec) / 1_000_000).isoformat(timespec="seconds")
+                else:
+                    dt = datetime.datetime.now().isoformat(timespec="seconds")
+
+                if not message or source in ("notify-send", "lxqt-notificationd"):
+                    save_cursor(cursor)
+                    continue
+
+                # 1. Спочатку класифікація та обов'язковий запис у журнал (незалежно від ШІ)
+                level, reason = classify_strict(source, message)
+                record = {
+                    "time": dt,
+                    "source": source,
+                    "level": level,
+                    "reason": reason,
+                    "message": message,
+                    "status": "stored"
+                }
+                append_event(record)
+                save_cursor(cursor)
+
+                # 2. Обробка за рівнем пріоритету
+                if level == "CRITICAL":
+                    sig = make_signature(source, message)
+                    state = crit_history.get(sig, {"last_notified": 0, "suppressed": 0})
+
+                    if now - state["last_notified"] >= CRIT_COOLDOWN:
+                        suppressed = state["suppressed"]
+                        crit_history[sig] = {"last_notified": now, "suppressed": 0}
+                        ai_hint = ask_ollama_hint(reason, source, message)
+
+                        repeat_note = f"\n🔁 Повторів за останні 5 хв: {suppressed}" if suppressed > 0 else ""
+                        body = (
+                            f"📌 Причина: {reason}\n"
+                            f"📄 Запис [{source}]: {message[:140]}{repeat_note}\n\n"
+                            f"🤖 Підказка ШІ (не є доказом): {ai_hint}"
+                        )
+                        notify("🚨🔴🚨 КРИТИЧНА ПОДІЯ 🚨", body, "critical", 15000, "dialog-error")
+                        append_event({**record, "status": "notified", "ai_hint": ai_hint})
+                    else:
+                        state["suppressed"] += 1
+                        crit_history[sig] = state
+
+                elif level == "MODERATE":
+                    moderate_buffer.append((dt, source, reason, message))
+
+        # 3. Раз на 15 хвилин — одне зведення помірних подій
+        if now - last_summary_ts >= SUMMARY_INTERVAL:
+            last_summary_ts = now
+            if moderate_buffer:
+                total = len(moderate_buffer)
+                cats = {}
+                for _, _, r, _ in moderate_buffer:
+                    cats[r] = cats.get(r, 0) + 1
+                top_cats = ", ".join(f"{k} ({v})" for k, v in sorted(cats.items(), key=lambda x: -x[1])[:3])
+                examples = "\n".join(f"• [{s}] {m[:75]}" for _, s, _, m in moderate_buffer[-3:])
+                summary_body = (
+                    f"Зафіксовано подій за 15 хв: {total}\n"
+                    f"Категорії: {top_cats}\n\n"
+                    f"Останні приклади:\n{examples}"
+                )
+                notify("🟡 ЗВЕДЕННЯ СИСТЕМИ (15 ХВ)", summary_body, "normal", 12000, "dialog-information")
+                moderate_buffer.clear()
+
+if __name__ == "__main__":
+    main()
