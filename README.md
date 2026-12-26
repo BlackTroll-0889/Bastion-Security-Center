@@ -48,7 +48,9 @@ git clone https://github.com && cd Bastion-Security-Center && chmod +x install.s
 💳 IBAN: UA653052990262066400945419489
 
 
-### 📋 Приклад звіту аудиту
+### 📋 Документація та приклади
+* 📖 **[Опис простою мовою для новачків: для чого програма, що робить і як працює (TXT)](BASTION_DLYA_NOVACHKIV_UA.txt)**
+
 * [Переглянути повний знеособлений зразок звіту Bastion 360° та Posture Audit](SAMPLE_AUDIT_REPORT.md)
 
 
