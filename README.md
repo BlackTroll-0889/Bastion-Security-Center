@@ -7,10 +7,6 @@
 ![Bastion Events & Aggressive Mode](bastion_events.png)
 
 
-### 🖥️ Головне вікно (1-Клік Аудит)
-
-
-### ⚡ Події та Агресивний режим
 
 
 
@@ -39,7 +35,7 @@ Bastion Security Center — нативний графічний центр кі�
 3) У програмі відкрийте вкладку «🤖 ШІ-Вердикт (Ollama)», натисніть «🔄 Моделі Ollama» та «🦙 Аналіз звіту через Ollama AI».
 
 5. ШВИДКЕ КОПІЮВАННЯ РЕЛІЗУ (ВСТАНОВЛЕННЯ):
-git clone https://github.com && cd Bastion-Security-Center && chmod +x install.sh && ./install.sh
+git clone https://github.com/BlackTroll-0889/Bastion-Security-Center.git && cd Bastion-Security-Center && chmod +x install.sh && ./install.sh
 
 🖤 Про нас — Black Troll AI:
 Незалежна команда ентузіастів та ШІ-розробників Black Troll AI, яка створює швидкі та зручні нативні програми для Linux.
@@ -55,6 +51,6 @@ git clone https://github.com && cd Bastion-Security-Center && chmod +x install.s
 
 
 ### 🖤 Екосистема програм від Black Troll AI
-* ⚡ **[MAXI Player (Linux)](https://github.com)** — нативний аудіоплеєр із 10-смуговим еквалайзером, режимом «БАХ-БАХ», 40+ скінами та PipeWire-спектром.
-* 🪟 **[MAXI Player (Windows x64)](https://github.com)** — автономний портативний `.exe` для Windows 10/11 із живим аналізатором WASAPI Loopback.
-* 📺 **[MAXI-TV Player](https://github.com)** — легкий IPTV-плеєр для Linux із апаратним прискоренням VA-API / NVDEC.
+* ⚡ **[MAXI Player (Linux)](https://github.com/BlackTroll-0889/MAXI-Player)** — нативний аудіоплеєр із 10-смуговим еквалайзером, режимом «БАХ-БАХ», 40+ скінами та PipeWire-спектром.
+* 🪟 **[MAXI Player (Windows x64)](https://github.com/BlackTroll-0889/MAXI-Player-Windows)** — автономний портативний `.exe` для Windows 10/11 із живим аналізатором WASAPI Loopback.
+* 📺 **[MAXI-TV Player](https://github.com/BlackTroll-0889/MAXI-TV-Player)** — легкий IPTV-плеєр для Linux із апаратним прискоренням VA-API / NVDEC.
