@@ -1,0 +1,36 @@
+app-id: io.github.BlackTroll_0889.BastionSecurityCenter
+runtime: org.kde.Platform
+runtime-version: '6.8'
+sdk: org.kde.Sdk
+command: bastion-center
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --filesystem=host:ro
+  - --talk-name=org.freedesktop.PolicyKit1
+  - --system-talk-name=org.freedesktop.systemd1
+modules:
+  - name: bastion-security-center
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 bastion-center /app/bin/bastion-center
+      - install -Dm755 bastion-live-radar /app/bin/bastion-live-radar
+      - install -Dm644 bastion-center.svg /app/share/icons/hicolor/scalable/apps/io.github.BlackTroll_0889.BastionSecurityCenter.svg
+      - install -dm755 /app/share/applications
+      - |
+        cat << 'DESK' > /app/share/applications/io.github.BlackTroll_0889.BastionSecurityCenter.desktop
+        [Desktop Entry]
+        Type=Application
+        Name=Bastion Security Center
+        Comment=Linux Security Audit & Live Radar — Black Troll AI Edition
+        Exec=bastion-center
+        Icon=io.github.BlackTroll_0889.BastionSecurityCenter
+        Terminal=false
+        Categories=System;Security;
+        DESK
+    sources:
+      - type: dir
+        path: ..
