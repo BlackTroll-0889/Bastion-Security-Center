@@ -50,3 +50,9 @@ git clone https://github.com && cd Bastion-Security-Center && chmod +x install.s
 
 ### 📋 Приклад звіту аудиту
 * [Переглянути повний знеособлений зразок звіту Bastion 360° та Posture Audit](SAMPLE_AUDIT_REPORT.md)
+
+
+### 🖤 Екосистема програм від Black Troll AI
+* ⚡ **[MAXI Player (Linux)](https://github.com)** — нативний аудіоплеєр із 10-смуговим еквалайзером, режимом «БАХ-БАХ», 40+ скінами та PipeWire-спектром.
+* 🪟 **[MAXI Player (Windows x64)](https://github.com)** — автономний портативний `.exe` для Windows 10/11 із живим аналізатором WASAPI Loopback.
+* 📺 **[MAXI-TV Player](https://github.com)** — легкий IPTV-плеєр для Linux із апаратним прискоренням VA-API / NVDEC.
