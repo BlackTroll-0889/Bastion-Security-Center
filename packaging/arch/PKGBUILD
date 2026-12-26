@@ -21,6 +21,7 @@ package() {
 
     install -Dm755 bastion-center "${pkgdir}/usr/bin/bastion-center"
     install -Dm755 bastion-live-radar "${pkgdir}/usr/bin/bastion-live-radar"
+    install -Dm755 scripts/* "${pkgdir}/usr/bin/"
     install -Dm644 bastion-center.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/bastion-center.svg"
     install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
     [ -f BASTION_DLYA_NOVACHKIV_UA.txt ] && install -Dm644 BASTION_DLYA_NOVACHKIV_UA.txt "${pkgdir}/usr/share/doc/${pkgname}/BASTION_DLYA_NOVACHKIV_UA.txt"

@@ -1,0 +1,46 @@
+#!/usr/bin/bash
+pgrep -f "maxi-tv|MAXI-Player" >/dev/null && exit 0
+export LANG=uk_UA.UTF-8
+export LC_ALL=uk_UA.UTF-8
+
+USER_NAME="boy"
+USER_ID=$(id -u "$USER_NAME")
+DBUS_ADDR="unix:path=/run/user/${USER_ID}/bus"
+
+notify_desktop() {
+    local urgency="$1"
+    local title="$2"
+    local body="$3"
+    if [ -S "/run/user/${USER_ID}/bus" ]; then
+        sudo -u "$USER_NAME" DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS="$DBUS_ADDR" \
+            notify-send -u "$urgency" -i security-high "$title" "$body" 2>/dev/null || true
+    fi
+}
+
+# Запускаємо перевірку аудиту та інспектора
+AUDIT_OUT=$(/usr/local/bin/bastion-audit 2>&1)
+AI_OUT=$(/usr/local/bin/bastion-ai-check 2>&1)
+
+# Перевіряємо, чи активний WireGuard глобально АБО в ізольованому просторі vpn_ns
+WG_ACTIVE=0
+if ip link show wg0 2>/dev/null | grep -q "UP" || ip netns exec vpn_ns ip link show wg0 2>/dev/null | grep -q "UP"; then
+    WG_ACTIVE=1
+fi
+
+# Відфільтровуємо очікувані статуси Kill Switch/wg0, якщо плеєр працює через vpn_ns
+REAL_AUDIT_CRIT=$(echo "$AUDIT_OUT" | grep -E "^\s*\[CRITICAL\]" | grep -v "Kernel Kill Switch" || true)
+REAL_AI_CRIT=$(echo "$AI_OUT" | grep -E "^\s*\[CRITICAL\]" | grep -v "WireGuard" | grep -v "Підсумок перевірки" || true)
+REAL_AI_WARN=$(echo "$AI_OUT" | grep -E "^\s*\[WARNING\]" | grep -v "LUKS2" | grep -v "Boot & DMA" | grep -v "Baseline Diff" || true)
+
+if [ -n "$REAL_AUDIT_CRIT" ]; then
+    MSG=$(echo "$REAL_AUDIT_CRIT" | head -n 2 | sed "s/^[[:space:]]*\[CRITICAL\][[:space:]]*//")
+    notify_desktop "critical" "🚨 BASTION: КРИТИЧНЕ ПОРУШЕННЯ!" "$MSG"
+elif [ -n "$REAL_AI_CRIT" ]; then
+    MSG=$(echo "$REAL_AI_CRIT" | head -n 2 | sed "s/^[[:space:]]*\[CRITICAL\][[:space:]]*//")
+    notify_desktop "critical" "🚨 BASTION 360°: ІНЦИДЕНТ БЕЗПЕКИ!" "$MSG"
+elif [ -n "$REAL_AI_WARN" ]; then
+    MSG=$(echo "$REAL_AI_WARN" | head -n 2 | sed "s/^[[:space:]]*\[WARNING\][[:space:]]*//")
+    notify_desktop "normal" "⚠️ BASTION: НОВА АНОМАЛІЯ!" "$MSG"
+elif [ "$WG_ACTIVE" -eq 0 ] && ufw status verbose | grep -q "deny (outgoing)"; then
+    notify_desktop "critical" "🌐 BASTION: ВТРАТА ТУНЕЛЮ VPN!" "Активний Kill Switch, але інтерфейс wg0 впав."
+fi

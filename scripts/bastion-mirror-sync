@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+# --- Flatpak Host Execution Shim ---
+import os as _os, subprocess as _sp
+if _os.path.exists("/.flatpak-info") and not _os.environ.get("BASTION_HOST_SHIM"):
+    _os.environ["BASTION_HOST_SHIM"] = "1"
+    _orig_popen = _sp.Popen
+    class _HostPopen(_orig_popen):
+        def __init__(self, args, *a, **kw):
+            if isinstance(args, str):
+                if kw.get("shell"):
+                    args = ["flatpak-spawn", "--host", "/bin/sh", "-c", args]
+                    kw["shell"] = False
+                else:
+                    args = ["flatpak-spawn", "--host", args]
+            elif isinstance(args, (list, tuple)) and len(args) > 0:
+                cmd0 = str(args[0])
+                if not cmd0.startswith("/app/") and cmd0 != "flatpak-spawn":
+                    args = ["flatpak-spawn", "--host"] + list(args)
+            super().__init__(args, *a, **kw)
+    _sp.Popen = _HostPopen
+# -----------------------------------
+import os, json, hashlib, subprocess, urllib.request
+from datetime import datetime, timezone
+
+BASE_DIR = "/var/lib/bastion"
+MIRROR_FILE = f"{BASE_DIR}/policy_mirror.json"
+os.makedirs(BASE_DIR, exist_ok=True)
+
+def sh(cmd):
+    try: return subprocess.check_output(cmd, shell=True, stderr=subprocess.DEVNULL, text=True).strip()
+    except Exception: return ""
+
+installed = dict(line.split()[:2] for line in sh("pacman -Q").splitlines() if len(line.split()) == 2)
+cves, status = [], "OFFLINE"
+try:
+    req = urllib.request.Request("https://security.archlinux.org/json", headers={"User-Agent": "BASTION-EDR/3.5"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        data = json.loads(r.read().decode("utf-8"))
+        status = f"SYNCED ({len(data)} записів)"
+        for item in data:
+            if item.get("status") == "Vulnerable":
+                for pkg in item.get("packages", []):
+                    if pkg in installed:
+                        aff = item.get("affected", "")
+                        if aff and sh(f"vercmp {installed[pkg]} {aff}") == "1":
+                            continue
+                        cves.append({"pkg": pkg, "ver": installed[pkg], "sev": item.get("severity"), "cve": item.get("issues", [])})
+except Exception as e:
+    status = f"OFFLINE ({type(e).__name__})"
+
+now_iso = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+mirror = {"generated_at": now_iso, "arch_tracker_status": status, "vulnerable_count": len(cves), "vulnerable_packages": cves}
+raw = json.dumps(mirror, ensure_ascii=False, indent=2)
+open(MIRROR_FILE, "w", encoding="utf-8").write(raw + "\n")
+open(f"{BASE_DIR}/policy_mirror.sha256", "w").write(hashlib.sha256(raw.encode()).hexdigest() + "\n")
+print(f"[OK] Arch Security Tracker: {status} | Вразливих пакетів на ПК: {len(cves)}")

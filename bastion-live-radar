@@ -1,4 +1,24 @@
 #!/usr/bin/env python3
+# --- Flatpak Host Execution Shim ---
+import os as _os, subprocess as _sp
+if _os.path.exists("/.flatpak-info") and not _os.environ.get("BASTION_HOST_SHIM"):
+    _os.environ["BASTION_HOST_SHIM"] = "1"
+    _orig_popen = _sp.Popen
+    class _HostPopen(_orig_popen):
+        def __init__(self, args, *a, **kw):
+            if isinstance(args, str):
+                if kw.get("shell"):
+                    args = ["flatpak-spawn", "--host", "/bin/sh", "-c", args]
+                    kw["shell"] = False
+                else:
+                    args = ["flatpak-spawn", "--host", args]
+            elif isinstance(args, (list, tuple)) and len(args) > 0:
+                cmd0 = str(args[0])
+                if not cmd0.startswith("/app/") and cmd0 != "flatpak-spawn":
+                    args = ["flatpak-spawn", "--host"] + list(args)
+            super().__init__(args, *a, **kw)
+    _sp.Popen = _HostPopen
+# -----------------------------------
 import subprocess
 import time
 import json

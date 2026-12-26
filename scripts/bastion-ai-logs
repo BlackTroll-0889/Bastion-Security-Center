@@ -1,0 +1,50 @@
+#!/usr/bin/python3
+# --- Flatpak Host Execution Shim ---
+import os as _os, subprocess as _sp
+if _os.path.exists("/.flatpak-info") and not _os.environ.get("BASTION_HOST_SHIM"):
+    _os.environ["BASTION_HOST_SHIM"] = "1"
+    _orig_popen = _sp.Popen
+    class _HostPopen(_orig_popen):
+        def __init__(self, args, *a, **kw):
+            if isinstance(args, str):
+                if kw.get("shell"):
+                    args = ["flatpak-spawn", "--host", "/bin/sh", "-c", args]
+                    kw["shell"] = False
+                else:
+                    args = ["flatpak-spawn", "--host", args]
+            elif isinstance(args, (list, tuple)) and len(args) > 0:
+                cmd0 = str(args[0])
+                if not cmd0.startswith("/app/") and cmd0 != "flatpak-spawn":
+                    args = ["flatpak-spawn", "--host"] + list(args)
+            super().__init__(args, *a, **kw)
+    _sp.Popen = _HostPopen
+# -----------------------------------
+import subprocess
+
+raw = subprocess.getoutput("journalctl -b --no-pager -n 500")
+crit, minor, junk = [], [], []
+junk_kw = ("[UFW AUDIT]", "pam_unix(sudo:session)", "Started ", "Finished ", "Starting ", "Deactivated ", "Reached target", "anacron", "CROND", "systemd-journald", "session-", "Created slice", "Removed slice", "consecutive_failures=0", "unregistered", "systemd[1]:")
+minor_kw = ("org.freedesktop.ScreenSaver", "cannot load firmware", "not supported", "level=INFO", "sudo[", "AUDIT:")
+crit_kw = ("segfault", "killed", "critical", "attack", "unauthorized", "panic", "corruption", "blocked", "denied", "error:", "failed:")
+
+for line in raw.splitlines():
+    low = line.lower()
+    if any(k.lower() in low for k in junk_kw):
+        junk.append(line)
+    elif any(k.lower() in low for k in minor_kw):
+        minor.append(line)
+    elif any(k in low for k in crit_kw):
+        crit.append(line)
+    else:
+        minor.append(line)
+
+print(f"📊 ПОВНИЙ РОЗБІР УСІХ ПОДІЙ СИСТЕМИ (зріз останніх 500 мікро- та макро-подій):")
+print(f"  🔴 КРИТИЧНІ (реальні загрози/збої): {len(crit)}  |  🟡 НЕВАЖЛИВІ (системні): {len(minor)}  |  ⚪ СМІТТЯ (фоновий шум): {len(junk)}")
+print("=" * 75)
+print("\n🔴 1. КРИТИЧНІ ПОДІЇ (ПОТРЕБУЮТЬ УВАГИ ТА ВИПРАВЛЕННЯ):")
+print("\n".join(crit[-15:]) if crit else "  ✅ Реальних критичних подій не виявлено — система працює чисто.")
+print("\n🟡 2. НЕВАЖЛИВІ ПОДІЇ (ІНФОРМАЦІЙНІ / АПАРАТНІ ПОВІДОМЛЕННЯ):")
+print("\n".join(minor[-10:]) if minor else "  — Немає.")
+print("\n⚪ 3. ПРОСТО СМІТТЯ (РУТИННИЙ ФОНОВИЙ ШУМ UFW / SYSTEMD / SUDO — МОЖНА ІГНОРУВАТИ):")
+print(f"  (Відфільтровано {len(junk)} рутинних мікро-подій; останні 5 для прикладу:)")
+print("\n".join(junk[-5:]) if junk else "  — Немає.")

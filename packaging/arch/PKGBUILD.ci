@@ -9,6 +9,7 @@ package() {
     cd "${startdir}/../.."
     install -Dm755 bastion-center "${pkgdir}/usr/bin/bastion-center"
     install -Dm755 bastion-live-radar "${pkgdir}/usr/bin/bastion-live-radar"
+    install -Dm755 scripts/* "${pkgdir}/usr/bin/"
     install -Dm644 bastion-center.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/bastion-center.svg"
     install -dm755 "${pkgdir}/usr/share/applications"
     printf '[Desktop Entry]\nType=Application\nName=Bastion Security Center\nExec=/usr/bin/bastion-center\nIcon=bastion-center\nTerminal=false\nCategories=System;Security;\n' > "${pkgdir}/usr/share/applications/bastion-center.desktop"
