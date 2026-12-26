@@ -1,0 +1,39 @@
+# Maintainer: Black Troll AI <bastionsecc@proton.me>
+pkgname=bastion-security-center
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Linux Native Security Audit, Hardening & Live Network Radar (Black Troll AI Edition)"
+arch=('any')
+url="https://github.com/BlackTroll-0889/Bastion-Security-Center"
+license=('GPL-3.0-or-later')
+depends=('python' 'python-pyqt6' 'iproute2' 'polkit')
+optdepends=(
+    'ollama: local AI security log and report analysis'
+    'ufw: firewall management integration'
+    'wireguard-tools: VPN status monitoring'
+)
+makedepends=('git')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('8fe4b66104434d475135c16ccefc954c8ab51a10832b143eaf022bb1bdbdd167')
+
+package() {
+    cd "${srcdir}/Bastion-Security-Center-${pkgver}"
+
+    install -Dm755 bastion-center "${pkgdir}/usr/bin/bastion-center"
+    install -Dm755 bastion-live-radar "${pkgdir}/usr/bin/bastion-live-radar"
+    install -Dm644 bastion-center.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/bastion-center.svg"
+    install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+    [ -f BASTION_DLYA_NOVACHKIV_UA.txt ] && install -Dm644 BASTION_DLYA_NOVACHKIV_UA.txt "${pkgdir}/usr/share/doc/${pkgname}/BASTION_DLYA_NOVACHKIV_UA.txt"
+
+    install -dm755 "${pkgdir}/usr/share/applications"
+    cat << 'DESKTOP' > "${pkgdir}/usr/share/applications/bastion-center.desktop"
+[Desktop Entry]
+Type=Application
+Name=Bastion Security Center
+Comment=Linux Security Audit & Live Radar — Black Troll AI Edition
+Exec=/usr/bin/bastion-center
+Icon=bastion-center
+Terminal=false
+Categories=System;Security;
+DESKTOP
+}

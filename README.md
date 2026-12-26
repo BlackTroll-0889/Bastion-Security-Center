@@ -54,3 +54,10 @@ git clone https://github.com/BlackTroll-0889/Bastion-Security-Center.git && cd B
 * ⚡ **[MAXI Player (Linux)](https://github.com/BlackTroll-0889/MAXI-Player)** — нативний аудіоплеєр із 10-смуговим еквалайзером, режимом «БАХ-БАХ», 40+ скінами та PipeWire-спектром.
 * 🪟 **[MAXI Player (Windows x64)](https://github.com/BlackTroll-0889/MAXI-Player-Windows)** — автономний портативний `.exe` для Windows 10/11 із живим аналізатором WASAPI Loopback.
 * 📺 **[MAXI-TV Player](https://github.com/BlackTroll-0889/MAXI-TV-Player)** — легкий IPTV-плеєр для Linux із апаратним прискоренням VA-API / NVDEC.
+
+## 📦 Готові пакунки (Releases)
+
+Завантажте готовий інсталятор для вашої системи зі сторінки **Releases**:
+- **Ubuntu / Debian:** `sudo apt install ./bastion-security-center_1.0.0_amd64.deb`
+- **Fedora / RedHat:** `sudo dnf install ./bastion-security-center-1.0.0-1.*.x86_64.rpm`
+- **Arch Linux / Manjaro:** `sudo pacman -U ./bastion-security-center-1.0.0-1-any.pkg.tar.zst`

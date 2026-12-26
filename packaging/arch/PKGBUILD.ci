@@ -1,0 +1,15 @@
+pkgname=bastion-security-center
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Linux Native Security Audit & Live Network Radar"
+arch=('any')
+license=('GPL-3.0-or-later')
+depends=('python' 'python-pyqt6' 'iproute2' 'polkit')
+package() {
+    cd "${startdir}/../.."
+    install -Dm755 bastion-center "${pkgdir}/usr/bin/bastion-center"
+    install -Dm755 bastion-live-radar "${pkgdir}/usr/bin/bastion-live-radar"
+    install -Dm644 bastion-center.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/bastion-center.svg"
+    install -dm755 "${pkgdir}/usr/share/applications"
+    printf '[Desktop Entry]\nType=Application\nName=Bastion Security Center\nExec=/usr/bin/bastion-center\nIcon=bastion-center\nTerminal=false\nCategories=System;Security;\n' > "${pkgdir}/usr/share/applications/bastion-center.desktop"
+}
