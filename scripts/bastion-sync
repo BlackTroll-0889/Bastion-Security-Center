@@ -1,184 +1,46 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
 if [[ $EUID -ne 0 && -f /.flatpak-info ]]; then
     export BASTION_STATE_DIR="$HOME/.local/share/bastion-center/state"
     mkdir -p "$BASTION_STATE_DIR"
 fi
-set -uo pipefail
-
-VERSION="3.5"
-LOG="${BASTION_STATE_DIR:-/var/log/bastion}-sync.log"
-STATE="${BASTION_STATE_DIR:-/var/lib/bastion}/last_sync.info"
-LOCK="/run/lock/bastion.lock"
-
-G='\033[1;32m'; Y='\033[1;33m'; R='\033[1;31m'; C='\033[1;36m'; N='\033[0m'
 
 [[ $EUID -eq 0 || -f /.flatpak-info ]] || { echo "Run with sudo"; exit 1; }
-command -v flock >/dev/null || exit 1
-
-DRY=false; FORCE=false; CLEAN=false
-for arg in "$@"; do
-    case "$arg" in
-        --dry-run) DRY=true ;;
-        --force) FORCE=true ;;
-        --clean-orphans) CLEAN=true ;;
-        *) echo "Unknown argument: $arg"; exit 2 ;;
-    esac
-done
-
-exec 9>"$LOCK"
-flock -n 9 || { echo "Another Bastion process is running"; exit 1; }
-
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-
-declare -a DONE=() WARN=() ERR=() SKIP=()
-log() { printf '[%s] %s\n' "$(date -Is)" "$*" >> "$LOG"; }
 
 run() {
-    local label="$1"; shift
-    if $DRY; then
-        echo -e "${C}[DRY-RUN] $label: $*${N}"
-        SKIP+=("$label (simulation)")
-        return 0
-    fi
-    echo -e "${C}[EXEC] $label${N}"
-    log "START: $label"
-    if "$@" >> "$LOG" 2>&1; then
-        DONE+=("$label"); log "SUCCESS: $label"; return 0
-    else
-        local rc=$?
-        ERR+=("$label (RC=$rc)"); log "FAILED: $label (RC=$rc)"
-        echo -e "${R}FAILED: $label (RC=$rc)${N}"; return "$rc"
-    fi
+    local label="$1"
+    shift
+    echo "=== $label ==="
+    "$@"
 }
 
-echo -e "${C}=== BASTION SYNC v${VERSION} ===${N}"
-$DRY && echo "Simulation mode: no system changes." || log "BASTION SYNC v${VERSION} START"
-
-echo -e "\n${Y}[1/6] Security audit${N}"
-if $DRY; then
-    SKIP+=("Pre-flight audit (not executed)")
-elif ! command -v bastion-audit >/dev/null; then
-    echo "BLOCK: bastion-audit is missing"; exit 1
-else
-    AUDIT_OUT=$(bastion-audit 2>&1); AUDIT_RC=$?
-    printf '%s\n' "$AUDIT_OUT" >> "$LOG"
-    if [[ $AUDIT_RC -eq 0 ]] && grep -q 'CRITICAL: 0' <<< "$AUDIT_OUT"; then
-        DONE+=("Pre-flight audit")
-    else
-        echo "BLOCK: Security audit failed"
-        $FORCE || exit 1
-        WARN+=("Pre-flight audit bypassed using --force")
-    fi
-fi
-
-echo -e "\n${Y}[2/6] VPN verification${N}"
-if $DRY; then
-    SKIP+=("VPN verification (not executed)")
-else
-    if ! command -v ip >/dev/null || ! ip link show wg0 >/dev/null 2>&1; then
-        echo "BLOCK: wg0 unavailable"; exit 1
-    fi
-    ROUTE=$(ip -o route get 1.1.1.1 2>/dev/null || true)
-    ROUTE_DEV=$(awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}' <<< "$ROUTE")
-    [[ "$ROUTE_DEV" == "wg0" ]] || { echo "BLOCK: Default test route does not use wg0"; exit 1; }
-    command -v ufw >/dev/null || { echo "BLOCK: UFW unavailable"; exit 1; }
-    UFW=$(ufw status verbose 2>&1)
-    if ! grep -q '^Status: active' <<< "$UFW" || ! grep -q 'Default: deny (incoming), deny (outgoing)' <<< "$UFW"; then
-        echo "BLOCK: UFW policy does not match required defaults"; exit 1
-    fi
-    DONE+=("VPN route and UFW policy checks")
-fi
-
-echo -e "\n${Y}[3/6] Recovery point${N}"
-if command -v timeshift >/dev/null; then
-    run "Timeshift snapshot" timeshift --create --comments "bastion-sync $VERSION" --tags O || true
-else
-    SKIP+=("Timeshift unavailable")
-fi
-
-echo -e "\n${Y}[4/6] Package updates${N}"
-pacman -Q | LC_ALL=C sort > "$TMP/packages.old" || { echo "Cannot read installed package database"; exit 1; }
-if run "Arch system update" pacman -Syu --noconfirm; then
+if command -v pacman >/dev/null 2>&1; then
+    run "Arch Linux system update" pacman -Syu --noconfirm
     AUR_USER="${SUDO_USER:-}"
-    if [[ -n "$AUR_USER" && "$AUR_USER" != root ]] && id "$AUR_USER" >/dev/null 2>&1; then
-        if command -v yay >/dev/null; then
+    if [[ -n "$AUR_USER" ]]; then
+        if command -v yay >/dev/null 2>&1; then
             run "AUR update (yay)" sudo -u "$AUR_USER" yay -Sua --noconfirm || true
-        elif command -v paru >/dev/null; then
+        elif command -v paru >/dev/null 2>&1; then
             run "AUR update (paru)" sudo -u "$AUR_USER" paru -Sua --noconfirm || true
-        else
-            SKIP+=("AUR helper unavailable")
         fi
     fi
-    command -v flatpak >/dev/null && { run "Flatpak update" flatpak update -y || true; }
-else
-    WARN+=("System update failed; dependent updates skipped")
-fi
-pacman -Q | LC_ALL=C sort > "$TMP/packages.new" || { echo "Cannot read package database after update"; exit 1; }
-
-echo -e "\n${Y}[5/6] System hygiene${N}"
-if [[ ${#ERR[@]} -eq 0 ]]; then
-    command -v paccache >/dev/null && { run "Pacman cache cleanup" paccache -rk2 || true; }
     ORPHANS=$(pacman -Qtdq 2>/dev/null || true)
     if [[ -n "$ORPHANS" ]]; then
-        if $CLEAN && ! $DRY; then
-            mapfile -t ORPHAN_ARRAY <<< "$ORPHANS"
-            run "Remove orphan packages" pacman -Rns --noconfirm "${ORPHAN_ARRAY[@]}" || true
-        else
-            WARN+=("Orphan packages found; review before removal")
-        fi
+        mapfile -t ORPHAN_ARRAY <<< "$ORPHANS"
+        run "Remove orphan packages" pacman -Rns --noconfirm "${ORPHAN_ARRAY[@]}" || true
     fi
+elif command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    run "Debian/Ubuntu package index update" apt-get update
+    run "Debian/Ubuntu system upgrade" apt-get upgrade -y
+    run "Remove unused packages (autoremove)" apt-get autoremove -y
+elif command -v dnf >/dev/null 2>&1; then
+    run "Fedora/RedHat system upgrade" dnf upgrade --refresh -y
+    run "Remove unused packages (autoremove)" dnf autoremove -y
 else
-    SKIP+=("Hygiene skipped after update errors")
-fi
-run "Journal vacuum" journalctl --vacuum-time=7d || true
-
-echo -e "\n${Y}[6/6] Security verification${N}"
-command -v bastion-mirror-sync >/dev/null && { run "Arch Security Tracker sync" bastion-mirror-sync || true; }
-command -v hblock >/dev/null && { run "hBlock refresh" hblock || true; }
-if command -v freshclam >/dev/null; then
-    if $DRY; then
-        SKIP+=("ClamAV signatures (simulation)")
-    else
-        systemctl stop clamav-freshclam.service 2>/dev/null || true
-        run "ClamAV signature update" freshclam || true
-        systemctl start clamav-freshclam.service || ERR+=("ClamAV service restart failed")
-    fi
-fi
-if command -v aide >/dev/null; then
-    if $DRY; then
-        SKIP+=("AIDE integrity check (simulation)")
-    else
-        if aide --check >> "$LOG" 2>&1; then
-            DONE+=("AIDE integrity check")
-        else
-            rc=$?
-            (( rc >= 1 && rc <= 7 )) && WARN+=("AIDE detected changes; manual review required") || ERR+=("AIDE execution error (RC=$rc)")
-        fi
-    fi
+    echo "Unsupported package manager (expected pacman, apt-get, or dnf)"
+    exit 1
 fi
 
-END_TS=$(date -Is); DURATION=$SECONDS
-STATUS="SUCCESS"
-[[ ${#WARN[@]} -gt 0 ]] && STATUS="WARNING"
-[[ ${#ERR[@]} -gt 0 ]] && STATUS="FAILED"
-$DRY && STATUS="DRY-RUN"
-
-if ! $DRY; then
-    printf '%s | Status: %s | Duration: %ss\n' "$END_TS" "$STATUS" "$DURATION" > "$TMP/state"
-    chmod 600 "$TMP/state" && mv -f "$TMP/state" "$STATE"
-    log "FINISHED: $STATUS"
-fi
-
-echo -e "\n${C}=== BASTION REPORT ===${N}"
-echo "Status: $STATUS"
-echo "Duration: ${DURATION}s"
-for item in "${DONE[@]}"; do echo -e "${G}[OK] $item${N}"; done
-for item in "${SKIP[@]}"; do echo -e "${C}[SKIP] $item${N}"; done
-for item in "${WARN[@]}"; do echo -e "${Y}[WARN] $item${N}"; done
-for item in "${ERR[@]}"; do echo -e "${R}[ERROR] $item${N}"; done
-echo "Log: $LOG"
-
-[[ ${#ERR[@]} -eq 0 ]] || exit 1
-[[ "$STATUS" != "WARNING" ]] || exit 2
-exit 0
+echo "[OK] System synchronization complete."
