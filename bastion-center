@@ -264,10 +264,10 @@ class BastionCenter(QMainWindow):
         for b in [b_td, b_tl, b_ua, b_wp, b_wc]: lt.addWidget(b)
         lt.addStretch(); self.s_stack.addWidget(w_th)
         # 2. Що нового
-        t_new = QTextEdit(); t_new.setReadOnly(True); t_new.setPlainText("ЩО НОВОГО В BASTION SECURITY CENTER v3.1:\n• Автоматичний живий аудит при відкритті вікна та безпарольна робота всіх модулів.\n• Вбудовано Системний клінер (очищення кешу pacman, пакетів-сиріт, логів та ескізів).\n• Додано автономний фоновий сторож (bastion-guard.timer) зі сповіщеннями на робочий стіл.\n• Додано оновлення еталонів (Baseline + AIDE) у 1 клік та розділено самодіагностику програми й події ПК.")
+        t_new = QTextEdit(); t_new.setReadOnly(True); t_new.setPlainText("ЩО НОВОГО В BASTION SECURITY CENTER v3.1:\n• Автоматичний живий аудит при відкритті вікна та безпарольна робота всіх модулів.\n• Вбудовано Системний клінер (очищення кешу пакетів (pacman/apt/dnf), пакетів-сиріт, логів та ескізів).\n• Додано автономний фоновий сторож (bastion-guard.timer) зі сповіщеннями на робочий стіл.\n• Додано оновлення еталонів (Baseline + AIDE) у 1 клік та розділено самодіагностику програми й події ПК.")
         self.s_stack.addWidget(t_new)
         # 3. Про нас
-        t_ab = QTextEdit(); t_ab.setReadOnly(True); t_ab.setPlainText("BASTION LINUX SECURITY CENTER v3.1\nДата релізу: 17 грудня 2026 року\nАвтор, архітектор та власник: Black Troll AI (© 2026)\nЛіцензія: GNU General Public License v3.0 (GPLv3)\nКонтактна пошта: bastionsecc@proton.me\nПризначення: Автономний контроль безпеки, цілісності та мережевого захисту Arch Linux.")
+        t_ab = QTextEdit(); t_ab.setReadOnly(True); t_ab.setPlainText("BASTION LINUX SECURITY CENTER v3.1\nДата релізу: 17 грудня 2026 року\nАвтор, архітектор та власник: Black Troll AI (© 2026)\nЛіцензія: GNU General Public License v3.0 (GPLv3)\nКонтактна пошта: bastionsecc@proton.me\nПризначення: Автономний контроль безпеки, цілісності та мережевого захисту Linux (Arch, Ubuntu/Debian, Fedora/RedHat).")
         self.s_stack.addWidget(t_ab)
         # 4. Навігація
         w_nv = QWidget(); ln = QVBoxLayout(w_nv); chk_tr = QCheckBox("Згортати у трей біля годинника при закритті"); chk_tr.setChecked(self.cfg.get("tray", True)); chk_tr.toggled.connect(lambda v: self.save_cfg_key("tray", v))

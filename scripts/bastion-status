@@ -1,44 +1,34 @@
 #!/usr/bin/env bash
-if [[ $EUID -ne 0 && -f /.flatpak-info ]]; then
-    export BASTION_STATE_DIR="$HOME/.local/share/bastion-center/state"
-    mkdir -p "$BASTION_STATE_DIR"
+set -euo pipefail
+
+echo "=== BASTION SECURITY CENTER: MULTI-DISTRO STATUS ==="
+if [[ -r /etc/os-release ]]; then
+    . /etc/os-release
+    echo "OS: ${PRETTY_NAME:-Linux}"
 fi
-set -uo pipefail
 
-ROOT="${BASTION_STATE_DIR:-/var/lib/bastion}"
-LOG="${BASTION_STATE_DIR:-/var/log/bastion}-sync.log"
-
-[[ $EUID -eq 0 || -f /.flatpak-info ]] || { echo "Run with sudo"; exit 1; }
-
-echo "======================================================"
-echo "       BASTION SECURITY SUITE v3.5"
-echo "======================================================"
-echo -e "\nSTATUS GENERATED AT:
-$(date -Is)
-
-LAST SYSTEM SYNC (дані останнього запуску bastion-sync):"
-cat "$ROOT/last_sync.info" 2>/dev/null || echo "Not available"
-echo -e "\nCVE MIRROR SYNC (Arch Security Tracker):
-$(python3 -c 'import json; m=json.load(open("${BASTION_STATE_DIR:-/var/lib/bastion}/policy_mirror.json")); print(m.get("generated_at","N/A"), "|", m.get("arch_tracker_status","N/A"))' 2>/dev/null || echo 'Не синхронізовано')
-
-LAST APPROVED SNAPSHOT:"
-cat "$ROOT/last_snapshot" 2>/dev/null || echo "Not available"
-echo -e "\nRECENT APPROVALS:"
-grep 'APPROVED:' "$LOG" 2>/dev/null | tail -5 || true
-echo -e "\nRECENT ROLLBACKS:"
-grep 'ROLLBACK:' "$LOG" 2>/dev/null | tail -5 || true
-echo -e "\nAVAILABLE SNAPSHOTS:"
-if [[ -d "$ROOT/snapshots" ]]; then
-    find "$ROOT/snapshots" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -r
-else
-    echo "No snapshots"
-fi
-echo -e "\nSECURITY TOOLS:"
-for cmd in bastion-audit pacman aide rkhunter freshclam ufw wg timeshift; do
-    command -v "$cmd" >/dev/null 2>&1 && printf '[FOUND] %s\n' "$cmd" || printf '[MISSING] %s\n' "$cmd"
+PKG_MGR="unknown"
+for pm in pacman apt-get dnf zypper; do
+    if command -v "$pm" >/dev/null 2>&1; then
+        PKG_MGR="$pm"
+        break
+    fi
 done
-echo -e "\nSCRIPT PERMISSIONS:"
-stat -c '%U:%G %a %n' /usr/local/bin/bastion-* 2>/dev/null || true
-echo -e "\nRECENT LOG:"
-tail -15 "$LOG" 2>/dev/null || echo "No log"
-echo "======================================================"
+echo "Package Manager: $PKG_MGR"
+
+FW_TOOL="none"
+for fw in ufw firewall-cmd nft iptables; do
+    if command -v "$fw" >/dev/null 2>&1; then
+        FW_TOOL="$fw"
+        break
+    fi
+done
+echo "Firewall Tool: $FW_TOOL"
+
+for cmd in bastion-audit aide rkhunter freshclam wg timeshift; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+        echo "[OK] $cmd -> $(command -v "$cmd")"
+    else
+        echo "[--] $cmd (not installed)"
+    fi
+done
