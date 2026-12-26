@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+if [[ $EUID -ne 0 && -f /.flatpak-info ]]; then
+    export BASTION_STATE_DIR="$HOME/.local/share/bastion-center/state"
+    mkdir -p "$BASTION_STATE_DIR"
+fi
+set -uo pipefail
+
+ROOT="${BASTION_STATE_DIR:-/var/lib/bastion}"
+SNAPS="$ROOT/snapshots"
+
+[[ $EUID -eq 0 || -f /.flatpak-info ]] || exit 1
+[[ $# -le 1 ]] || exit 2
+
+exec 9>/run/lock/bastion.lock
+flock -n 9 || { echo "Bastion is busy"; exit 1; }
+
+SNAP_ID="${1:-}"
+if [[ -z "$SNAP_ID" ]]; then
+    [[ -s "$ROOT/last_snapshot" ]] || { echo "No previous snapshot"; exit 1; }
+    SNAP_ID=$(cat "$ROOT/last_snapshot")
+fi
+
+[[ "$SNAP_ID" =~ ^[0-9]{8}-[0-9]{6}$ ]] || { echo "Invalid snapshot identifier"; exit 2; }
+SNAP="$SNAPS/$SNAP_ID"
+[[ -d "$SNAP" && -f "$SNAP/baselines.tar" && -f "$SNAP/SHA256SUMS" ]] || { echo "Snapshot incomplete"; exit 1; }
+
+echo "=== BASTION ROLLBACK ==="
+echo "Snapshot: $SNAP_ID"
+
+if ! (cd "$SNAP" && sha256sum -c SHA256SUMS); then
+    echo "BLOCK: SHA-256 verification failed"; exit 1
+fi
+
+if tar -tf "$SNAP/baselines.tar" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+    echo "BLOCK: Unsafe archive path"; exit 1
+fi
+
+echo
+read -r -p "Restore this snapshot? Type YES: " CONFIRM
+[[ "$CONFIRM" == YES ]] || exit 0
+
+TMP=$(mktemp -d ${BASTION_STATE_DIR:-/var/lib/bastion}/restore.XXXXXX)
+trap 'rm -rf "$TMP"' EXIT
+
+tar -C "$TMP" -xpf "$SNAP/baselines.tar" || { echo "BLOCK: Extraction failed"; exit 1; }
+
+while IFS= read -r -d '' file; do
+    rel="${file#"$TMP"/}"
+    [[ "$rel" != *".."* && -n "$rel" && -f "$file" ]] || exit 1
+done < <(find "$TMP" -type f -print0)
+
+while IFS= read -r -d '' file; do
+    rel="${file#"$TMP"/}"
+    dest="/$rel"
+    install -d -m 755 "$(dirname "$dest")"
+    if ! cp -a "$file" "${dest}.bastion-restore.tmp" || ! mv -f "${dest}.bastion-restore.tmp" "$dest"; then
+        echo "CRITICAL: Restore failed at $dest"; exit 1
+    fi
+done < <(find "$TMP" -type f -print0)
+
+echo "ROLLBACK: $SNAP_ID | $(date -Is)" >> ${BASTION_STATE_DIR:-/var/log/bastion}-sync.log
+echo "Rollback completed."

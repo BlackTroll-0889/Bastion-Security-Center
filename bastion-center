@@ -1,6 +1,27 @@
 #!/usr/bin/env python3
+# --- Flatpak Host Execution Shim ---
+import os as _os, subprocess as _sp
+if _os.path.exists("/.flatpak-info") and not _os.environ.get("BASTION_HOST_SHIM"):
+    _os.environ["BASTION_HOST_SHIM"] = "1"
+    _orig_popen = _sp.Popen
+    class _HostPopen(_orig_popen):
+        def __init__(self, args, *a, **kw):
+            if isinstance(args, str):
+                if kw.get("shell"):
+                    args = ["flatpak-spawn", "--host", "/bin/sh", "-c", args]
+                    kw["shell"] = False
+                else:
+                    args = ["flatpak-spawn", "--host", args]
+            elif isinstance(args, (list, tuple)) and len(args) > 0:
+                cmd0 = str(args[0])
+                if not cmd0.startswith("/app/") and cmd0 != "flatpak-spawn":
+                    args = ["flatpak-spawn", "--host"] + list(args)
+            super().__init__(args, *a, **kw)
+    _sp.Popen = _HostPopen
+# -----------------------------------
 import sys, os, re, time, glob, json, hashlib, shutil, urllib.parse, subprocess, webbrowser
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QFrame, QProgressBar, QStackedWidget, QListWidget, QTableWidget, QTableWidgetItem, QHeaderView, QTextEdit, QCheckBox, QSystemTrayIcon, QMenu, QFileDialog, QComboBox, QLineEdit, QTabWidget, QMessageBox, QGridLayout, QScrollArea)
+BIN_DIR = os.path.dirname(os.path.abspath(__file__))
 from PyQt6.QtCore import QThread, pyqtSignal, Qt, QPoint, QTimer
 from PyQt6.QtGui import QFont, QTextDocument, QIcon, QPixmap, QPainter, QColor, QPolygon, QPen
 from PyQt6.QtPrintSupport import QPrinter
@@ -33,9 +54,9 @@ class Worker(QThread):
     line = pyqtSignal(str); done = pyqtSignal(str)
     def __init__(self, cmd): super().__init__(); self.cmd = cmd
     def run(self):
-        out = []; env = os.environ.copy(); env["LANG"] = "uk_UA.UTF-8"; env["LC_ALL"] = "uk_UA.UTF-8"
+        out = []; env = os.environ.copy(); env["PATH"] = BIN_DIR + os.pathsep + env.get("PATH", ""); env["LANG"] = "uk_UA.UTF-8"; env["LC_ALL"] = "uk_UA.UTF-8"
         ansi = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-        p = subprocess.Popen((self.cmd.replace("NOSUDO:", "") if ("NOSUDO:" in self.cmd) else f"sudo -n --preserve-env=LANG,LC_ALL {self.cmd}"), shell=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
+        p = subprocess.Popen((self.cmd.replace("NOSUDO:", "") if ("NOSUDO:" in self.cmd or os.path.exists("/.flatpak-info")) else f"sudo -n --preserve-env=LANG,LC_ALL {self.cmd}"), shell=True, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
         for l in p.stdout: out.append(ansi.sub("", l.rstrip())); self.line.emit("\n".join(out))
         p.wait(); self.done.emit("\n".join(out))
 
@@ -103,7 +124,7 @@ class BastionCenter(QMainWindow):
         lg = QLabel("🛡️ BASTION SUITE v3.1\nBlack Troll AI"); lg.setAlignment(Qt.AlignmentFlag.AlignCenter); lg.setStyleSheet("font-size: 18px; font-weight: bold; color: #3b82f6; padding: 12px 4px;")
         sbl.addWidget(lg); self.nav = QListWidget(); self.nav.setObjectName("nav")
         for m in ["🏠  Огляд (1-Клік Аудит)", "⚡  Події та Агресивний режим", "🌐  Мережа та Карта", "📜  Звіти та Журнали", "💾  Резервні копії та Знімки", "⚙️  Повні Налаштування", "🩺  Діагностика програми", "📖  Опис програми", "⌨️  Керування"]: self.nav.addItem(m)
-        self.nav.currentRowChanged.connect(lambda i: (self.pages.setCurrentIndex(i), self.run_net("/usr/local/bin/bastion-helper net-map") if i == 2 and not self.net_box.toPlainText() else None))
+        self.nav.currentRowChanged.connect(lambda i: (self.pages.setCurrentIndex(i), self.run_net("bastion-helper net-map") if i == 2 and not self.net_box.toPlainText() else None))
         self.nav.setFixedHeight(380); sbl.addWidget(self.nav); b_attn = QPushButton("⚠️ Увага"); b_attn.setStyleSheet("background:#d97706; color:#ffffff; font-weight:bold; border-radius:6px; padding:7px;"); b_attn.clicked.connect(self.show_attention_dialog); sbl.addWidget(b_attn)
         emb_row = QHBoxLayout(); emb_row.addStretch(); emb_row.addWidget(BastionEmblem()); emb_row.addStretch()
         sbl.addLayout(emb_row); root.addWidget(sb)
@@ -139,7 +160,7 @@ class BastionCenter(QMainWindow):
         p0 = QWidget(); l0 = QVBoxLayout(p0); hero = QFrame(); hero.setObjectName("card"); hl = QHBoxLayout(hero)
         ht = QLabel("<h2>🛡️ СИСТЕМА ПІД ЗАХИСТОМ BASTION</h2><p>Комплексний аудит ядра, пам'яті, мережі та ШІ-інспекція в один клік.</p>"); ht.setWordWrap(True)
         self.b_scan = QPushButton("🔍 ПОЧАТИ ПОВНИЙ АУДИТ"); self.b_scan.setObjectName("hero")
-        self.b_scan.clicked.connect(lambda: (self.ov_tabs.setCurrentIndex(0), self.run("/usr/bin/bash -c '/usr/local/bin/bastion-audit && /usr/local/bin/bastion-ai-check && /usr/local/bin/bastion-status'")))
+        self.b_scan.clicked.connect(lambda: (self.ov_tabs.setCurrentIndex(0), self.run("/usr/bin/bash -c 'bastion-audit && bastion-ai-check && bastion-status'")))
         hl.addWidget(ht, 1); hl.addWidget(self.b_scan); l0.addWidget(hero)
         cr = QHBoxLayout()
         self.c1, self.v1, self.b1, self.s1 = self.mk_card("КОНФІГУРАЦІЯ ОС", "— %", "Очікування", "Виконання правил ядра, sysctl та фаєрвола")
@@ -186,12 +207,12 @@ class BastionCenter(QMainWindow):
         p2 = QWidget(); l2 = QVBoxLayout(p2); l2.addWidget(QLabel("<h2>🌐 МЕРЕЖА, ВПН, WI-FI ТА МЕРЕЖЕВА КАРТА</h2>"))
         g2 = QGridLayout()
         net_btns = [
-            ("🔒 Перезапустити тунель VPN (wg0)", "/usr/local/bin/bastion-helper vpn-restart"),
-            ("🚀 Підняти тунель VPN (up)", "/usr/local/bin/bastion-helper vpn-up"),
+            ("🔒 Перезапустити тунель VPN (wg0)", "bastion-helper vpn-restart"),
+            ("🚀 Підняти тунель VPN (up)", "bastion-helper vpn-up"),
             ("📶 Під'єднати / Сканувати Wi-Fi ", "NOSUDO:/usr/bin/nmcli device wifi list"),
-            ("🔄 Перезапуск мережі та DNS", "/usr/local/bin/bastion-helper net-restart"),
-            ("🩺 Діагностика мережі та фаєрвола", "/usr/local/bin/bastion-helper net-map"),
-            ("🗺️ МЕРЕЖЕВА КАРТА ", "/usr/local/bin/bastion-helper net-map")
+            ("🔄 Перезапуск мережі та DNS", "bastion-helper net-restart"),
+            ("🩺 Діагностика мережі та фаєрвола", "bastion-helper net-map"),
+            ("🗺️ МЕРЕЖЕВА КАРТА ", "bastion-helper net-map")
         ]
         for idx, (lbl, cmd) in enumerate(net_btns):
             b = QPushButton(lbl); b.clicked.connect(lambda _, c=cmd: self.run_net(c)); g2.addWidget(b, idx//2, idx%2)
@@ -210,10 +231,10 @@ class BastionCenter(QMainWindow):
         g4 = QGridLayout()
         bk_btns = [
             ("📦 Знімок програми (бекап + SHA256)", self.backup_app),
-            ("💿 Знімок ОС (Timeshift Snapshot)", lambda: self.run("/usr/local/bin/bastion-helper snap-os")),
+            ("💿 Знімок ОС (Timeshift Snapshot)", lambda: self.run("bastion-helper snap-os")),
             ("🛡️ Перевірка знімка (чи належить він Bastion)", self.verify_snapshot),
             ("⏪ Відкат налаштувань програми", self.restore_app_cfg),
-            ("⏮️ Відкат зліпку системи (Timeshift list)", lambda: self.run("/usr/local/bin/bastion-helper snap-list")),
+            ("⏮️ Відкат зліпку системи (Timeshift list)", lambda: self.run("bastion-helper snap-list")),
             ("🧨 Повний скид налаштувань програми", self.reset_app_cfg)
         ]
         for idx, (lbl, fn) in enumerate(bk_btns):
@@ -253,8 +274,8 @@ class BastionCenter(QMainWindow):
         ln.addWidget(QLabel("<b>Гарячі клавіші:</b> F1–F7 (розділи) | Ctrl+1..6 (вкладки) | Ctrl+R (аудит) | Ctrl+M (маркер) | Del (очистити) | F11 (екран) | F12 (PDF) | Ctrl+Q (вихід)"))
         b_fs = QPushButton("⛶ Перемкнути повноекранний режим (F11)"); b_fs.clicked.connect(lambda: self.showNormal() if self.isFullScreen() else self.showFullScreen())
         b_auth = QPushButton("🔑 Надати права мережі та діагностики без пароля (pkexec)")
-        b_auth.clicked.connect(lambda: (subprocess.run(["pkexec", "/usr/bin/bash", "-c", "echo '%wheel ALL=(ALL) NOPASSWD: /usr/local/bin/bastion-helper, /usr/local/bin/bastion-audit, /usr/local/bin/bastion-ai-check, /usr/local/bin/bastion-status, /usr/local/bin/bastion-mirror-sync, /usr/local/bin/bastion-approve' > /etc/sudoers.d/bastion-net && chmod 440 /etc/sudoers.d/bastion-net"]), self.st.setText("🔑 Права адміністратора для Bastion підтверджено!")))
-        ln.addWidget(chk_tr); b_auth = QPushButton("🔑 Ввести пароль адміністратора (Дозволити дії Bastion)"); b_auth.clicked.connect(lambda: (subprocess.run(["pkexec", "/usr/bin/bash", "-c", "echo '%wheel ALL=(ALL) NOPASSWD: /usr/local/bin/bastion-helper, /usr/local/bin/bastion-audit, /usr/local/bin/bastion-ai-check, /usr/local/bin/bastion-status, /usr/local/bin/bastion-mirror-sync, /usr/local/bin/bastion-approve' > /etc/sudoers.d/bastion-net && chmod 440 /etc/sudoers.d/bastion-net"]), self.st.setText("🔑 Права адміністратора підтверджено!"))); ln.addWidget(b_fs); ln.addWidget(b_auth); ln.addStretch(); self.s_stack.addWidget(w_nv)
+        b_auth.clicked.connect(lambda: (subprocess.run(["pkexec", "/usr/bin/bash", "-c", "echo '%wheel ALL=(ALL) NOPASSWD: bastion-helper, bastion-audit, bastion-ai-check, bastion-status, bastion-mirror-sync, bastion-approve' > /etc/sudoers.d/bastion-net && chmod 440 /etc/sudoers.d/bastion-net"]), self.st.setText("🔑 Права адміністратора для Bastion підтверджено!")))
+        ln.addWidget(chk_tr); b_auth = QPushButton("🔑 Ввести пароль адміністратора (Дозволити дії Bastion)"); b_auth.clicked.connect(lambda: (subprocess.run(["pkexec", "/usr/bin/bash", "-c", "echo '%wheel ALL=(ALL) NOPASSWD: bastion-helper, bastion-audit, bastion-ai-check, bastion-status, bastion-mirror-sync, bastion-approve' > /etc/sudoers.d/bastion-net && chmod 440 /etc/sudoers.d/bastion-net"]), self.st.setText("🔑 Права адміністратора підтверджено!"))); ln.addWidget(b_fs); ln.addWidget(b_auth); ln.addStretch(); self.s_stack.addWidget(w_nv)
         w_mt = QWidget(); l_mt = QVBoxLayout(w_mt)
         self.tbl_m = QTableWidget(0, 3); self.tbl_m.setHorizontalHeaderLabels(["Активно", "Назва джерела", "Пряме посилання (клік — відкрити)"])
         self.tbl_m.setColumnWidth(0, 85); self.tbl_m.setColumnWidth(1, 210); self.tbl_m.horizontalHeader().setStretchLastSection(True); l_mt.addWidget(self.tbl_m)
@@ -277,10 +298,10 @@ class BastionCenter(QMainWindow):
         b_up1.clicked.connect(lambda: self.run_to_box("NOSUDO:/usr/bin/bash -c 'echo === ДОСТУПНІ ОНОВЛЕННЯ ПАКЕТІВ ===; pacman -Qu || echo Усі пакети актуальні; echo === АУДИТ ВРАЗЛИВОСТЕЙ [ARCH-AUDIT] ===; arch-audit -u || echo Критичних CVE не знайдено'", self.up1_box))
         lu1.addWidget(QLabel("Перевіряє та оновлює пакети системи з верифікацією підписів та аудитом вразливостей:")); lu1.addWidget(b_up1); lu1.addWidget(self.up1_box); self.s_stack.addWidget(w_up1)
         # 11. Оновлення баз по скрипту Бастіон
-        w_up2 = QWidget(); lu2 = QVBoxLayout(w_up2); b_up2 = QPushButton("🗄️ Оновити бази вразливостей та індикаторів (bastion-mirror-sync)"); b_up2.clicked.connect(lambda: self.run("/usr/local/bin/bastion-mirror-sync"))
+        w_up2 = QWidget(); lu2 = QVBoxLayout(w_up2); b_up2 = QPushButton("🗄️ Оновити бази вразливостей та індикаторів (bastion-mirror-sync)"); b_up2.clicked.connect(lambda: self.run("bastion-mirror-sync"))
         self.up2_box = QTextEdit(); self.up2_box.setReadOnly(True); self.up2_box.setFont(QFont("Monospace", 10))
         b_up2.clicked.disconnect()
-        b_up2.clicked.connect(lambda: self.run_to_box("/usr/local/bin/bastion-mirror-sync", self.up2_box))
+        b_up2.clicked.connect(lambda: self.run_to_box("bastion-mirror-sync", self.up2_box))
         lu2.addWidget(QLabel("Синхронізує локальні бази Arch Security Tracker, MITRE та еталони:")); lu2.addWidget(b_up2); lu2.addWidget(self.up2_box); self.s_stack.addWidget(w_up2)
         # 12. Перезапуск програми
         w_rst = QWidget(); lrst = QVBoxLayout(w_rst)
@@ -344,7 +365,7 @@ class BastionCenter(QMainWindow):
         self.st.setText("🌐 Мережева операція..."); self.wn = Worker(cmd); self.wn.line.connect(self.net_box.setPlainText); self.wn.done.connect(lambda t: (self.net_box.setPlainText(t), self.st.setText("✅ Мережа оновлена"))); self.wn.start()
 
     def run_radar(self):
-        self.wr = Worker("/usr/local/bin/bastion-helper radar"); self.wr.line.connect(self.rd_box.setPlainText); self.wr.start()
+        self.wr = Worker("bastion-helper radar"); self.wr.line.connect(self.rd_box.setPlainText); self.wr.start()
 
     def save_diag(self, txt):
         dp = os.path.expanduser("~/.local/share/bastion-center/last_diag.txt")
@@ -354,7 +375,7 @@ class BastionCenter(QMainWindow):
         self.st.setText("📌 Результат діагностики закріплено!")
 
     def run_diag(self):
-        s = 'NOSUDO:/usr/bin/bash -c \'echo "=== 1. КОД GUI ==="; python3 -m py_compile ~/.local/bin/bastion-center && echo "[OK] Python OK"; echo "=== 2. ПРАВА SUDO ==="; sudo -n /usr/local/bin/bastion-status >/dev/null 2>&1 && echo "[OK] Sudo NOPASSWD OK" || echo "[FAIL] Sudo error"; echo "=== 3. СКРИПТИ ==="; ls -la /usr/local/bin/bastion-*; echo "=== 4. ТАЙМЕРИ ==="; systemctl list-units --all "*bastion*" --no-pager\''
+        s = 'NOSUDO:/usr/bin/bash -c \'echo "=== 1. КОД GUI ==="; python3 -m py_compile ~/.local/bin/bastion-center && echo "[OK] Python OK"; echo "=== 2. ПРАВА SUDO ==="; sudo -n bastion-status >/dev/null 2>&1 && echo "[OK] Sudo NOPASSWD OK" || echo "[FAIL] Sudo error"; echo "=== 3. СКРИПТИ ==="; ls -la bastion-*; echo "=== 4. ТАЙМЕРИ ==="; systemctl list-units --all "*bastion*" --no-pager\''
         self.wd = Worker(s)
         self.wd.line.connect(self.dg_box.setPlainText)
         self.wd.done.connect(self.save_diag)
@@ -395,7 +416,7 @@ class BastionCenter(QMainWindow):
         else: self.aggr_timer.stop(); self.st.setText("Агресивний режим вимкнено.")
 
     def aggressive_tick(self):
-        self.st.setText("🔥 Агресивний режим: фоновий збір та аналіз..."); self.run("/usr/local/bin/bastion-audit")
+        self.st.setText("🔥 Агресивний режим: фоновий збір та аналіз..."); self.run("bastion-audit")
 
     def load_journals(self, mode="date"):
         self.j_list.clear()
@@ -582,10 +603,10 @@ class BastionCenter(QMainWindow):
         m.addAction("🛡️ Відкрити / Згорнути вікно", lambda: self.hide() if self.isVisible() else self.showMaximized())
         m.addSeparator()
         m.addAction("⚡ Швидкий аудит безпеки", lambda: (self.tray.showMessage("Bastion", "⏳ Запуск повного аудиту безпеки...", QSystemTrayIcon.MessageIcon.Information, 3000), self.b_scan.click()))
-        m.addAction("🔒 Перезапустити VPN (wg0)", lambda: (self.tray.showMessage("Bastion VPN", "🔄 Перезапуск тунелю WireGuard...", QSystemTrayIcon.MessageIcon.Information, 3000), self.run_net("/usr/local/bin/bastion-helper vpn-restart")))
-        m.addAction("🗺️ Мережева карта та Kill Switch", lambda: (self.showMaximized(), self.nav.setCurrentRow(2), self.run_net("/usr/local/bin/bastion-helper net-map")))
+        m.addAction("🔒 Перезапустити VPN (wg0)", lambda: (self.tray.showMessage("Bastion VPN", "🔄 Перезапуск тунелю WireGuard...", QSystemTrayIcon.MessageIcon.Information, 3000), self.run_net("bastion-helper vpn-restart")))
+        m.addAction("🗺️ Мережева карта та Kill Switch", lambda: (self.showMaximized(), self.nav.setCurrentRow(2), self.run_net("bastion-helper net-map")))
         m.addSeparator()
-        m.addAction("🔄 Оновити еталони (Baseline + AIDE)", lambda: (self.tray.showMessage("Bastion", "⏳ Оновлення еталонів системи...", QSystemTrayIcon.MessageIcon.Information, 3000), self.run("/usr/local/bin/bastion-audit --update-baseline")))
+        m.addAction("🔄 Оновити еталони (Baseline + AIDE)", lambda: (self.tray.showMessage("Bastion", "⏳ Оновлення еталонів системи...", QSystemTrayIcon.MessageIcon.Information, 3000), self.run("bastion-audit --update-baseline")))
         m.addAction("🧹 Швидке очищення кешу", lambda: (self.tray.showMessage("Bastion Клінер", "🧹 Очищення кешу та логів...", QSystemTrayIcon.MessageIcon.Information, 3000), self.run_cleaner()))
         m.addAction("🩺 Самодіагностика програми", lambda: (self.showMaximized(), self.nav.setCurrentRow(5), self.run_diag()))
         m.addSeparator()
@@ -616,7 +637,7 @@ class BastionCenter(QMainWindow):
         r = self.tbl_m.currentRow()
         if r >= 0: self.cfg["metrics_list"].pop(r); self.save_cfg_key("metrics_list", self.cfg["metrics_list"]); self.init_metrics_tbl()
     def run_ov_radar(self):
-        self.wor = Worker("/usr/local/bin/bastion-helper radar"); self.wor.line.connect(self.ov_rad.setPlainText); self.wor.start()
+        self.wor = Worker("bastion-helper radar"); self.wor.line.connect(self.ov_rad.setPlainText); self.wor.start()
 
 
     def exp_cfg_json(self):
@@ -643,7 +664,7 @@ class BastionCenter(QMainWindow):
         if fn: pr = QPrinter(QPrinter.PrinterMode.HighResolution); pr.setOutputFormat(QPrinter.OutputFormat.PdfFormat); pr.setOutputFileName(fn); doc = QTextDocument(); doc.setDefaultFont(QFont("Monospace", 9)); doc.setPlainText(f"BASTION REPORT | Black Troll AI\n{'='*65}\n\n{raw}"); doc.print(pr); self.st.setText("✅ Вивід Bastion збережено у PDF")
 
     def run_to_box(self, cmd, box): wb = Worker(cmd); wb.line.connect(box.setPlainText); wb.done.connect(lambda tx: (box.setPlainText(tx), self.st.setText("✅ Готово!"))); wb.start(); self._wb = wb
-    def show_db_status(self): self.run_to_box("/usr/local/bin/bastion-helper db-stat", self.up2_box)
+    def show_db_status(self): self.run_to_box("bastion-helper db-stat", self.up2_box)
     def check_varta_list(self):
         self.t_vrt.setRowCount(0)
         # Автовизначення пакетного менеджера дистрибутива для універсальних рекомендацій
@@ -753,7 +774,7 @@ class BastionCenter(QMainWindow):
 
 
     def run_to_box(self, cmd, box): wb = Worker(cmd); wb.line.connect(box.setPlainText); wb.done.connect(lambda tx: (box.setPlainText(tx), self.st.setText("✅ Готово!"))); wb.start(); self._wb = wb
-    def show_db_status(self): self.run_to_box("/usr/local/bin/bastion-helper db-stat", self.up2_box)
+    def show_db_status(self): self.run_to_box("bastion-helper db-stat", self.up2_box)
     def check_varta_list(self):
         self.t_vrt.setRowCount(0)
         # Автовизначення пакетного менеджера дистрибутива для універсальних рекомендацій
@@ -863,7 +884,7 @@ class BastionCenter(QMainWindow):
 
 
     def run_to_box(self, cmd, box): wb = Worker(cmd); wb.line.connect(box.setPlainText); wb.done.connect(lambda tx: (box.setPlainText(tx), self.st.setText("✅ Готово!"))); wb.start(); self._wb = wb
-    def show_db_status(self): self.run_to_box("/usr/local/bin/bastion-helper db-stat", self.up2_box)
+    def show_db_status(self): self.run_to_box("bastion-helper db-stat", self.up2_box)
     def check_varta_list(self):
         self.t_vrt.setRowCount(0)
         # Автовизначення пакетного менеджера дистрибутива для універсальних рекомендацій
@@ -974,7 +995,7 @@ class BastionCenter(QMainWindow):
 
     def analyze_events_logs(self):
         self.ev_box.setPlainText("🧠 ШІ аналізує критичні події журналу та стан системи...")
-        self.run_to_box("/usr/local/bin/bastion-helper ai-logs", self.ev_box)
+        self.run_to_box("bastion-helper ai-logs", self.ev_box)
 
     def ask_ai_online(self):
         errs = [f"{mod}: {desc}" for st, mod, desc in self.items if st in ["HIGH", "CRITICAL", "WARNING", "LOW"]]

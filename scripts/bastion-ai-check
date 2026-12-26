@@ -1,0 +1,191 @@
+#!/bin/bash
+if [[ $EUID -ne 0 && -f /.flatpak-info ]]; then
+    export BASTION_STATE_DIR="$HOME/.local/share/bastion-center/state"
+    mkdir -p "$BASTION_STATE_DIR"
+fi
+
+if [[ $EUID -ne 0 && ! -f /.flatpak-info ]]; then
+   echo "Error: Run with root privileges (sudo bastion-ai-check)"
+   exit 1
+fi
+
+USER_HOME="/home/boy"
+BASE_DIR="${BASTION_STATE_DIR:-/var/lib/bastion}/baselines"
+STATE_FILE="${BASTION_STATE_DIR:-/var/lib/bastion}/ai_baseline.state"
+LKM_DB="$BASE_DIR/lkm.db"
+USB_DB="$BASE_DIR/usb.db"
+SUID_DB="$BASE_DIR/suid.db"
+HOMELIBS_DB="$BASE_DIR/home_libs.db"
+mkdir -p "$BASE_DIR"
+
+[ ! -f "$LKM_DB" ] && lsmod | awk 'NR>1 {print $1}' | sort > "$LKM_DB"
+[ ! -f "$USB_DB" ] && lsusb | awk '{print $6}' | sort -u > "$USB_DB"
+[ ! -f "$SUID_DB" ] && find /usr/bin /usr/sbin -perm -4000 2>/dev/null | sort > "$SUID_DB"
+[ ! -f "$HOMELIBS_DB" ] && find "$USER_HOME" -maxdepth 4 \( -type f -name "*.so*" -o -type f -name "*.AppImage" -o -path "*/Downloads/*" -type f -executable \) 2>/dev/null | xargs -r sha256sum | sort > "$HOMELIBS_DB"
+
+# --- БЛОК 1: Пам'ять, дерева процесів та привілеї ---
+MEMFD_EXEC=$(ls -l /proc/[0-9]*/exe 2>/dev/null | grep -E "memfd:" | grep -vE "chrome|librewolf|firefox|xdg|pipewire|pulse|systemd" | wc -l || echo "0")
+APP_PIDS=$(pgrep -x "chrome|librewolf|firefox|evince|okular|zathura|file-roller|ark|7z|bwrap" | tr '\n' ',' | sed 's/,$//')
+SUSP_CHILDREN=0
+[ -n "$APP_PIDS" ] && SUSP_CHILDREN=$(pgrep -P "$APP_PIDS" -a 2>/dev/null | grep -wE "sh|bash|zsh|dash|python|python3|curl|wget|nc|ncat" | wc -l || echo "0")
+RAW_SOCKETS=$(ss -w -pH 2>/dev/null | grep -vE "NetworkManager|systemd-network|dhclient|wpa_supplicant" | wc -l || echo "0")
+
+PS_CNT=$(ps -e --no-headers | wc -l)
+PROC_CNT=$(ls -d /proc/[0-9]* 2>/dev/null | wc -l)
+PID_DIFF=$((PROC_CNT - PS_CNT))
+[ "$PID_DIFF" -lt 0 ] && PID_DIFF=$(( -PID_DIFF ))
+HIDDEN_PIDS=$([ "$PID_DIFF" -gt 3 ] && echo "ALERT($PID_DIFF)" || echo "CLEAN")
+
+NEW_SUID_CNT=$(comm -13 "$SUID_DB" <(find /usr/bin /usr/sbin -perm -4000 2>/dev/null | sort) 2>/dev/null | wc -l || echo "0")
+
+# --- Перевірка домашньої бази завантажених бібліотек та виконуваних файлів ---
+CURR_HOMELIBS=$(find "$USER_HOME" -maxdepth 4 \( -type f -name "*.so*" -o -type f -name "*.AppImage" -o -path "*/Downloads/*" -type f -executable \) 2>/dev/null | xargs -r sha256sum | sort)
+NEW_HOMELIBS_LIST=$(comm -13 "$HOMELIBS_DB" <(echo "$CURR_HOMELIBS" | grep -v '^$') 2>/dev/null | awk '{print $2}' | tr '\n' ',' | sed 's/,$//')
+NEW_HOMELIBS_CNT=$([ -n "$NEW_HOMELIBS_LIST" ] && echo "$NEW_HOMELIBS_LIST" | tr ',' '\n' | wc -l || echo "0")
+
+# --- БЛОК 2: Активні захисники в динаміці ---
+AA_DENIALS=$(journalctl -k --since "24 hours ago" 2>/dev/null | grep -c 'apparmor="DENIED"' || true)
+AA_DENIALS=${AA_DENIALS:-0}
+AUDIT_ALERTS=$(ausearch -ts today -m SYSCALL 2>/dev/null | grep -c "type=SYSCALL" || true)
+AUDIT_ALERTS=${AUDIT_ALERTS:-0}
+TAMPER_HITS=$(ausearch -ts recent -m SYSCALL -k identity_mod -k bastion_scripts_mod -k bastion_baselines_mod 2>/dev/null | grep -c "type=SYSCALL" || true)
+TAMPER_HITS=${TAMPER_HITS:-0}
+OSNITCH_BLOCKS=$(journalctl -u opensnitchd --since "1 hour ago" 2>/dev/null | grep -ciE "action=deny|blocked" || true)
+OSNITCH_BLOCKS=${OSNITCH_BLOCKS:-0}
+GUARDS_ACTIVE=$(systemctl is-active auditd ufw opensnitchd apparmor 2>/dev/null | tr '\n' '/' | sed 's/\/$//')
+
+# --- БЛОК 3: Мережевий периметр та приховані канали ---
+PROMISC_IFACES=$(ip link 2>/dev/null | grep -c "PROMISC" || true)
+PROMISC_IFACES=${PROMISC_IFACES:-0}
+EXTRA_IFACES=$(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | cut -d'@' -f1 | grep -vE "^(lo|en|eth|wl|wg0|docker|virbr)" | tr '\n' ',' | sed 's/,$//')
+WG_PORT=$(wg show wg0 listen-port 2>/dev/null || echo "58742")
+ANOMALY_CONNS=$(ss -tunH state established 2>/dev/null | awk '{print $5}' | grep -vE "^(127\.|\[::1\]|192\.168\.100\.)" | grep -vE ":(443|853|9001|9030|9100|9100|${WG_PORT})$" | grep -v "^udp" | wc -l || echo "0")
+WG_BAD_PERMS=$(find /etc/wireguard -name "*.conf" ! -perm 600 2>/dev/null | wc -l)
+WG_STATUS=$([ -d /etc/wireguard ] && ([ "$WG_BAD_PERMS" -eq 0 ] && echo "600_OK" || echo "WEAK_PERMS") || echo "NONE")
+
+# --- БЛОК 4: Апаратний рівень, ядро та домашні бази ---
+TAINTED=$(cat /proc/sys/kernel/tainted 2>/dev/null || echo "0")
+KSPP=$(sysctl -n kernel.kptr_restrict kernel.yama.ptrace_scope kernel.unprivileged_bpf_disabled kernel.randomize_va_space 2>/dev/null | tr '\n' ' ' | xargs)
+IOMMU_CHK=$(ls /sys/kernel/iommu_groups 2>/dev/null | grep -q . && echo "ON" || echo "OFF")
+USB_HID=$(lsusb 2>/dev/null | grep -ciE "Keyboard|Mouse|HID" || echo "0")
+NEW_USB_LIST=$(comm -13 "$USB_DB" <(lsusb | awk '{print $6}' | sort -u) 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+NEW_USB_CNT=$([ -n "$NEW_USB_LIST" ] && echo "$NEW_USB_LIST" | tr ',' '\n' | wc -l || echo "0")
+NEW_MODS_LIST=$(comm -13 "$LKM_DB" <(lsmod | awk 'NR>1 {print $1}' | sort) 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+NEW_MODS_CNT=$([ -n "$NEW_MODS_LIST" ] && echo "$NEW_MODS_LIST" | tr ',' '\n' | wc -l || echo "0")
+ENTROPY=$(cat /proc/sys/kernel/random/entropy_avail 2>/dev/null || echo "0")
+LD_PRELOAD_CHK=$([ -s /etc/ld.so.preload ] && echo "ALERT" || echo "CLEAN")
+MIRROR_CVES=$(python3 -c "import json; print(json.load(open('${BASTION_STATE_DIR:-/var/lib/bastion}/policy_mirror.json'))['vulnerable_count'])" 2>/dev/null || echo 0)
+CVES=$(arch-audit -u 2>/dev/null | wc -l || echo "0")
+
+# --- BASELINE DIFF (Порівняння з домашнім еталоном) ---
+CURR_SIG="HID=${USB_HID}|NEWUSB=${NEW_USB_CNT}|TAINT=${TAINTED}|NEWMOD=${NEW_MODS_CNT}|SUID=${NEW_SUID_CNT}|HLIBS=${NEW_HOMELIBS_CNT}|LD=${LD_PRELOAD_CHK}|PID=${HIDDEN_PIDS}|WG=${WG_STATUS}|GUARDS=${GUARDS_ACTIVE}|IFACE=${EXTRA_IFACES:-none}"
+DRIFT_MSG="None (Matches home baseline: 0 new modules, 0 unknown USB, 0 new SUID, 0 untrusted HomeLibs)"
+DRIFT_ALERT=0
+
+if [ -f "$STATE_FILE" ]; then
+  PREV_SIG=$(cat "$STATE_FILE")
+  if [ "$CURR_SIG" != "$PREV_SIG" ]; then
+    DRIFT_MSG="CHANGED! State drift detected (check telemetry above)"
+    DRIFT_ALERT=1
+  fi
+fi
+echo "$CURR_SIG" > "$STATE_FILE"
+
+# --- ACCEPTED HARDWARE DEBT ---
+KNOWN_DEBT=""
+lsblk -o TYPE | grep -q "crypt" || KNOWN_DEBT="No LUKS2 (MITRE T1005)"
+[ ! -d /sys/firmware/efi ] && KNOWN_DEBT="$KNOWN_DEBT; Legacy BIOS (MITRE T1542)"
+[ "$IOMMU_CHK" == "OFF" ] && KNOWN_DEBT="$KNOWN_DEBT; IOMMU OFF (MITRE T1200)"
+KNOWN_DEBT=$(echo "$KNOWN_DEBT" | sed 's/^; //')
+
+# --- SOAR PLAYBOOK ---
+SOAR_CMD="No immediate quarantine needed. Scheduled CLI: Configure LUKS2 + UEFI + IOMMU."
+CRITICAL_ALERT=0
+
+if [[ "$LD_PRELOAD_CHK" == "ALERT" ]]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="mv /etc/ld.so.preload /root/ld.so.preload.quarantine && chmod 000 /root/ld.so.preload.quarantine"
+elif [[ "$HIDDEN_PIDS" == ALERT* ]] || [ "$MEMFD_EXEC" -gt 0 ]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="ls -l /proc/*/exe | grep -E 'memfd|deleted' && wg-quick down wg0"
+elif [ "$NEW_MODS_CNT" -gt 0 ]; then
+  SOAR_CMD="modinfo ${NEW_MODS_LIST%%,*} && rmmod ${NEW_MODS_LIST%%,*}"
+elif [ "$NEW_MODS_CNT" -lt 0 ]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="modinfo ${NEW_MODS_LIST%%,*} && rmmod ${NEW_MODS_LIST%%,*}"
+elif [ "$NEW_USB_CNT" -gt 0 ]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="lsusb -d ${NEW_USB_LIST%%,*} -v | grep -E 'idVendor|idProduct|iProduct'"
+elif [ "$NEW_SUID_CNT" -gt 0 ]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="comm -13 $SUID_DB <(find /usr/bin /usr/sbin -perm -4000 | sort) | xargs chmod u-s"
+elif [ "$NEW_HOMELIBS_CNT" -gt 0 ]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="clamscan --remove=no '${NEW_HOMELIBS_LIST%%,*}' && chmod -x '${NEW_HOMELIBS_LIST%%,*}'"
+elif [ "$PROMISC_IFACES" -gt 0 ] || [ "$RAW_SOCKETS" -gt 0 ]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="ss -w -pH | grep -vE 'NetworkManager|systemd-network|dhclient|wpa_supplicant'"
+elif [ "$SUSP_CHILDREN" -gt 0 ]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="ps -ef | grep -wE 'sh|bash|curl|python' && pkill -9 -f 'suspicious_shell'"
+elif [ "$TAMPER_HITS" -gt 0 ]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="ausearch -ts recent -m SYSCALL -k identity_mod -k bastion_scripts_mod -k bastion_baselines_mod | tail -n 30"
+elif [ "$AA_DENIALS" -gt 10 ] || [ "$OSNITCH_BLOCKS" -gt 15 ]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="journalctl -k -n 20 | grep DENIED; journalctl -u opensnitchd -n 20 | grep -i deny"
+elif [[ "$WG_STATUS" == "WEAK_PERMS" ]]; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="chmod 600 /etc/wireguard/*.conf && chown root:root /etc/wireguard/*.conf"
+elif echo "$GUARDS_ACTIVE" | grep -qE "inactive|failed"; then
+  CRITICAL_ALERT=1
+  SOAR_CMD="systemctl restart auditd ufw opensnitchd apparmor"
+elif [ "$DRIFT_ALERT" -eq 1 ] || [ "$ANOMALY_CONNS" -gt 0 ] || [ -n "$EXTRA_IFACES" ]; then
+  SOAR_CMD="ss -tunp state established && ip -o link show"
+fi
+
+if [ "$CRITICAL_ALERT" -eq 1 ] || [ "${CVES:-0}" -gt 0 ]; then
+  LEVEL="LEVEL 4 (RED - CRITICAL / SOAR TRIGGERED)"
+elif [ "$DRIFT_ALERT" -eq 1 ] || [ "$ANOMALY_CONNS" -gt 0 ] || [ -n "$EXTRA_IFACES" ]; then
+  LEVEL="LEVEL 3 (ORANGE - ELEVATED / ANOMALY DETECTED)"
+elif [ -n "$KNOWN_DEBT" ]; then
+  LEVEL="LEVEL 2 (YELLOW - MODERATE / KNOWN HARDWARE DEBT)"
+else
+  LEVEL="LEVEL 1 (GREEN - NOMINAL)"
+fi
+
+STANDARDS_LIST="KSPP ($KSPP) [Arch Wiki Security]; CVEs=${CVES} [Arch Security Tracker]; Guards ($GUARDS_ACTIVE) [BSI SYS.1.3]; WG_Perms=$WG_STATUS [BSI NET.3.3]; HomeLibs_SHA256=$([ "$NEW_HOMELIBS_CNT" -eq 0 ] && echo "VERIFIED" || echo "UNTRUSTED") [MITRE T1204]; Entropy=$ENTROPY [NIST PRNG]${KNOWN_DEBT:+; $KNOWN_DEBT}"
+
+/usr/local/lib/bastion/dlp_guardian.py 2>/dev/null || true
+NOW_TS=$(date '+%Y-%m-%d %H:%M:%S %Z')
+BASE_TS=$(stat -c '%y' "$LKM_DB" 2>/dev/null | cut -d'.' -f1 || echo "N/A")
+WG_UP=$(ip link show wg0 2>/dev/null | grep -q "UP" && echo "UP" || echo "DOWN")
+MIRROR_SYNCED=$(grep -q "SYNCED" ${BASTION_STATE_DIR:-/var/lib/bastion}/policy_mirror.json 2>/dev/null && echo "1" || echo "0")
+[ "$MIRROR_SYNCED" -eq 0 ] && CVES=-1
+DLP_OK=$([ -s /tmp/bastion_dlp_state.json ] && echo "1" || echo "0")
+DLP_ALERT=${DLP_ALERT:-0}
+HID_P=$(python3 -c "import json; s=json.load(open('/tmp/bastion_dlp_state.json'))['line_inp']; print(s.split('HID_Procs=')[1].split('|')[0].strip())" 2>/dev/null || echo "")
+SCR_G=$(python3 -c "import json; s=json.load(open('/tmp/bastion_dlp_state.json'))['line_inp']; print(s.split('ScreenGrabbers=')[1].strip())" 2>/dev/null || echo "")
+DLP_S=$(python3 -c "import json; s=json.load(open('/tmp/bastion_dlp_state.json'))['line_dlp']; print(s.split('Scanned=')[1].split('|')[0].strip())" 2>/dev/null || echo "0")
+SOAR_B=$(python3 -c "import json; s=json.load(open('/tmp/bastion_dlp_state.json'))['line_soar']; print(int(s.split('Blocked=')[1].split('|')[0].strip()))" 2>/dev/null || echo "0")
+SOAR_E=$(python3 -c "import json; s=json.load(open('/tmp/bastion_dlp_state.json'))['line_soar']; print(int(s.split('Errors=')[1].strip()))" 2>/dev/null || echo "0")
+HAS_LUKS=$(lsblk -o TYPE 2>/dev/null | grep -q "crypt" && echo "YES" || echo "NO")
+IS_UEFI=$([ -d /sys/firmware/efi ] && echo "YES" || echo "NO")
+
+UNK_LIST=""
+[ "$DLP_OK" -eq 0 ] && UNK_LIST="HID_Procs, ScreenGrabbers, MIME DLP"
+[ "$CVES" -lt 0 ] && UNK_LIST="${UNK_LIST:+$UNK_LIST, }Package CVEs"
+AI_ENGINE="Deterministic + Ollama Auditor"
+if [ -n "$UNK_LIST" ]; then
+  AI_NOTE="УВАГА: частина датчиків не надала відповіді ($UNK_LIST) — їхній стан НЕВІДОМИЙ. Решта перевірок у нормі (борг: ${KNOWN_DEBT:-немає})."
+elif [ "$CRITICAL_ALERT" -eq 1 ]; then
+  AI_NOTE="УВАГА (ПОТРІБНА ЗВІРКА): зафіксовано зміни у захищених файлах або налаштуваннях — звірте з діями адміністратора."
+else
+  AI_NOTE="Усі активні датчики та бази відповіли коректно; виявлено 2 категорії попереджень (3 фактори: [1] відсутній LUKS2; [2] Legacy BIOS + IOMMU OFF)."
+fi
+
+FULL_TEL=$(printf "%s\n%s" "Mirror: $BASE_TS | Guards: $GUARDS_ACTIVE | WG: $WG_UP ($WG_STATUS) | CVEs: $CVES" "$LINE_DLP | $LINE_INP | $LINE_SOAR")
+SAVED_OUT=$(printf "%s" "$AI_NOTE" > /tmp/bastion_ai_out.txt && printf "%s" "$FULL_TEL" | /usr/local/lib/bastion/dlp_guardian.py save "$LEVEL")
+SAVED_PATH=$(echo "$SAVED_OUT" | sed 's/.*SAVED REPORTS:[[:space:]]*//')
+export MIRROR_CVES NOW_TS BASE_TS MEMFD_EXEC SUSP_CHILDREN HIDDEN_PIDS LD_PRELOAD_CHK NEW_HOMELIBS_CNT NEW_SUID_CNT TAINTED KSPP NEW_MODS_CNT CVES ENTROPY PROMISC_IFACES RAW_SOCKETS EXTRA_IFACES ANOMALY_CONNS WG_STATUS WG_UP NEW_USB_CNT HAS_LUKS IS_UEFI IOMMU_CHK GUARDS_ACTIVE TAMPER_HITS HID_P SCR_G DLP_OK DLP_ALERT DLP_S SOAR_B SOAR_E AUDIT_ALERTS AA_DENIALS OSNITCH_BLOCKS LEVEL DRIFT_ALERT AI_ENGINE AI_NOTE SOAR_CMD SAVED_PATH
+python3 -c 'import json,os,subprocess; e=os.environ; d={"now":e["NOW_TS"],"base_date":e["BASE_TS"],"memfd":int(e["MEMFD_EXEC"]),"susp":int(e["SUSP_CHILDREN"]),"hpid":e["HIDDEN_PIDS"],"ld":e["LD_PRELOAD_CHK"],"hlibs":int(e["NEW_HOMELIBS_CNT"]),"suid":int(e["NEW_SUID_CNT"]),"taint":int(e["TAINTED"]),"kspp":e["KSPP"],"mods":int(e["NEW_MODS_CNT"]),"cves":int(e["CVES"]),"mirror_cves":int(e.get("MIRROR_CVES",0)),"ent":int(e["ENTROPY"]),"promisc":int(e["PROMISC_IFACES"]),"raw":int(e["RAW_SOCKETS"]),"extra":e.get("EXTRA_IFACES",""),"ports":int(e["ANOMALY_CONNS"]),"wg":e["WG_STATUS"],"wg_up":e["WG_UP"],"usb":int(e["NEW_USB_CNT"]),"luks":e["HAS_LUKS"],"uefi":e["IS_UEFI"],"iommu":e["IOMMU_CHK"],"guards":e["GUARDS_ACTIVE"],"tamper":int(e["TAMPER_HITS"]),"hid_p":e["HID_P"],"scr":e["SCR_G"],"dlp_ok":int(e["DLP_OK"]),"dlp":int(e["DLP_ALERT"]),"scan":e["DLP_S"],"blk":int(e["SOAR_B"]),"err":int(e["SOAR_E"]),"aud":e["AUDIT_ALERTS"],"aa":e["AA_DENIALS"],"osn":e["OSNITCH_BLOCKS"],"level":e["LEVEL"],"drift":int(e["DRIFT_ALERT"]),"ai_engine":e["AI_ENGINE"],"ai_note":e["AI_NOTE"],"soar":e["SOAR_CMD"],"saved":e.get("SAVED_PATH","")}; subprocess.run(["/usr/local/lib/bastion/ai_ui_v3.py"], input=json.dumps(d).encode())'

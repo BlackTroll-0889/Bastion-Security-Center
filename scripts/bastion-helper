@@ -1,0 +1,20 @@
+#!/usr/bin/bash
+set -euo pipefail
+WG_IF=$(wg show interfaces 2>/dev/null | awk '{print $1}' || true)
+case "${1:-}" in
+  vpn-restart) [[ -n "$WG_IF" ]] && systemctl restart "wg-quick@$WG_IF" && wg show || echo "Активний WireGuard інтерфейс не знайдено" ;;
+  vpn-up)      [[ -n "$WG_IF" ]] && wg show || (ls /etc/wireguard/*.conf >/dev/null 2>&1 && wg-quick up "$(basename $(ls /etc/wireguard/*.conf | head -n1) .conf)" || echo "Конфіг WireGuard у /etc/wireguard/ відсутній") ;;
+  ufw-restart) systemctl restart ufw && ufw status verbose ;;
+  net-restart) systemctl restart NetworkManager systemd-resolved && ip -brief a ;;
+  net-map)     echo "=== ІНТЕРФЕЙСИ ==="; ip -brief a; echo "=== МАРШРУТИ ==="; ip route; echo "=== СОКЕТИ ==="; ss -tulnp; echo "=== СУСІДИ ==="; ip neigh ;;
+  radar)       ss -tupn; echo "---"; ps -eo pid,user,comm,%cpu,%mem --sort=-%cpu | head -n 15 ;;
+  diag)        systemctl --failed; echo "=== КРИТИЧНІ ПОМИЛКИ ЖУРНАЛУ ==="; journalctl -p 3 --since "10 minutes ago" --no-pager ;;
+  fix-basic)   systemctl restart ufw systemd-resolved; /usr/local/bin/bastion-audit ;;
+  snap-os)     timeshift --create --comments "Bastion_GUI_Snapshot" ;;
+  snap-list)   timeshift --list ;;
+  db-stat)     ls -lh /var/lib/bastion/ /var/lib/bastion/baselines/ /var/lib/aide/ /var/lib/clamav/*.c*d 2>/dev/null || true ;;
+  ai-logs)     /usr/local/bin/bastion-ai-logs ;;
+  upd-sys)     if [[ -x /usr/local/bin/bastion-update ]]; then /usr/local/bin/bastion-update; else pacman -Qu && arch-audit -u; fi ;;
+  *)           echo "Заборонена дія"; exit 1 ;;
+esac
+# ai-logs hook

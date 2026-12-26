@@ -1,6 +1,6 @@
 app-id: io.github.BlackTroll_0889.BastionSecurityCenter
 runtime: org.kde.Platform
-runtime-version: '6.8'
+runtime-version: '6.12'
 sdk: org.kde.Sdk
 command: bastion-center
 finish-args:
@@ -9,18 +9,31 @@ finish-args:
   - --socket=fallback-x11
   - --socket=wayland
   - --device=dri
-  - --filesystem=home:ro
-  - --filesystem=/etc:ro
   - --filesystem=/var/log:ro
-  - --talk-name=org.freedesktop.PolicyKit1
-  - --system-talk-name=org.freedesktop.systemd1
+  - --talk-name=org.freedesktop.Flatpak
 modules:
+  - name: python3-pyqt6
+    buildsystem: simple
+    build-commands:
+      - pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}" --prefix=${FLATPAK_DEST} --no-build-isolation PyQt6
+    sources:
+      - type: file
+        url: https://files.pythonhosted.org/packages/0c/4c/5c0afc82bec7248449da21771dbb02e34c91b513cb8744521cc7f4ac4c44/pyqt6-6.12.2-cp310-abi3-manylinux_2_34_x86_64.whl
+        sha256: aa4248c59ce457e597cc78efcbd2c16eafa072c875c865acda21de590548a03a
+      - type: file
+        url: https://files.pythonhosted.org/packages/f7/eb/4540b5d63a68629b62acb02c4163becdd8d41dca6784fa0fc7feffec6ca5/pyqt6_qt6-6.12.1-py3-none-manylinux_2_34_x86_64.whl
+        sha256: 33208952342131e0477a461e31c654b679fa71b2b32af96422587ed0ea3e47ca
+      - type: file
+        url: https://files.pythonhosted.org/packages/fa/18/ff0d14566c7930e21fdd45b652a2a632877640b1beb9652057b362a02e9a/pyqt6_sip-13.13.2-cp314-cp314-manylinux1_x86_64.manylinux_2_5_x86_64.whl
+        sha256: f5b0235589a126f51d2f40f7b33daaebd9c13ca748475c69c5d105c4e9ea2bae
   - name: bastion-security-center
     buildsystem: simple
     build-commands:
       - install -Dm755 bastion-center /app/bin/bastion-center
       - install -Dm755 bastion-live-radar /app/bin/bastion-live-radar
+      - install -Dm755 scripts/* /app/bin/
       - install -Dm644 bastion-center.svg /app/share/icons/hicolor/scalable/apps/io.github.BlackTroll_0889.BastionSecurityCenter.svg
+      - install -Dm644 flatpak/io.github.BlackTroll_0889.BastionSecurityCenter.metainfo.xml /app/share/metainfo/io.github.BlackTroll_0889.BastionSecurityCenter.metainfo.xml
       - install -Dm644 README.md /app/share/doc/bastion-security-center/README.md
       - |
         install -dm755 /app/share/applications

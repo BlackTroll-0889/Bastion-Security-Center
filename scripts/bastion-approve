@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+if [[ $EUID -ne 0 && -f /.flatpak-info ]]; then
+    export BASTION_STATE_DIR="$HOME/.local/share/bastion-center/state"
+    mkdir -p "$BASTION_STATE_DIR"
+fi
+set -uo pipefail
+
+LOG="${BASTION_STATE_DIR:-/var/log/bastion}-sync.log"
+ROOT="${BASTION_STATE_DIR:-/var/lib/bastion}"
+SNAPS="$ROOT/snapshots"
+
+[[ $EUID -eq 0 || -f /.flatpak-info ]] || exit 1
+[[ $# -eq 0 ]] || exit 2
+
+exec 9>/run/lock/bastion.lock
+flock -n 9 || { echo "Bastion is busy"; exit 1; }
+
+for cmd in flock sha256sum tar; do
+    command -v "$cmd" >/dev/null || exit 1
+done
+
+get_db_path() {
+    local key="$1" value=""
+    if [[ -r /etc/aide.conf ]]; then
+        value=$(awk -F= -v k="$key" '$1 == k {sub(/^[^=]*=/, ""); print; exit}' /etc/aide.conf)
+    fi
+    value="${value#file:}"
+    if [[ -z "$value" ]]; then
+        case "$key" in
+            database_in) value="/var/lib/aide/aide.db.gz" ;;
+            database_out) value="/var/lib/aide/aide.db.new.gz" ;;
+        esac
+    fi
+    [[ "$value" == /* && "$value" != *".."* ]] || return 1
+    printf '%s\n' "$value"
+}
+
+AIDE_IN=$(get_db_path database_in) || exit 1
+AIDE_OUT=$(get_db_path database_out) || exit 1
+RKHUNTER_DB="/var/lib/rkhunter/db/rkhunter.dat"
+
+# Require existing baselines before approval.
+if command -v aide >/dev/null 2>&1 && [[ ! -s "$AIDE_IN" ]]; then
+    echo "BLOCK: Existing AIDE database missing"
+    exit 1
+fi
+
+if command -v rkhunter >/dev/null 2>&1 && [[ ! -s "$RKHUNTER_DB" ]]; then
+    echo "BLOCK: Existing Rkhunter database missing"
+    exit 1
+fi
+
+echo "=== BASTION APPROVE v3.5 ==="
+
+if ! command -v bastion-audit >/dev/null; then
+    echo "BLOCK: bastion-audit missing"; exit 1
+fi
+
+AUDIT=$(bastion-audit 2>&1); RC=$?
+printf '%s\n' "$AUDIT" >> "$LOG"
+
+if [[ $RC -ne 0 ]] || ! grep -q 'CRITICAL: 0' <<< "$AUDIT"; then
+    echo "BLOCK: Security audit failed"; exit 1
+fi
+
+echo
+echo "Current AIDE input: $AIDE_IN"
+echo "New AIDE output:    $AIDE_OUT"
+echo
+read -r -p 'Confirm reviewed system changes. Type YES: ' CONFIRM
+[[ "$CONFIRM" == YES ]] || exit 0
+
+ID=$(date +%Y%m%d-%H%M%S)
+SNAP="$SNAPS/$ID"
+install -d -m 700 "$SNAP"
+chmod 700 "$ROOT" "$SNAPS"
+
+FILES=()
+for f in "$AIDE_IN" "$RKHUNTER_DB"; do
+    [[ -f "$f" ]] && FILES+=("${f#/}")
+done
+
+if [[ ${#FILES[@]} -eq 0 ]]; then
+    echo "BLOCK: No existing baseline files to back up"; rmdir "$SNAP"; exit 1
+fi
+
+if ! tar -C / -cpf "$SNAP/baselines.tar" "${FILES[@]}"; then
+    echo "BLOCK: Backup failed"; exit 1
+fi
+
+(cd "$SNAP" && sha256sum baselines.tar > SHA256SUMS) || exit 1
+chmod 600 "$SNAP"/*
+echo "$ID" > "$ROOT/last_snapshot"
+chmod 600 "$ROOT/last_snapshot"
+
+restore_on_failure() {
+    echo "ERROR: Approval failed; restoring previous baselines"
+    tar -C / -xpf "$SNAP/baselines.tar" || { echo "CRITICAL: Automatic restoration failed"; echo "Snapshot: $SNAP"; exit 90; }
+    echo "Previous baselines restored"
+}
+
+if command -v aide >/dev/null; then
+    echo "Generating AIDE database..."
+    aide --update >> "$LOG" 2>&1; RC=$?
+    if [[ $RC -gt 7 || ! -s "$AIDE_OUT" ]]; then
+        echo "AIDE update failed (RC=$RC)"; restore_on_failure; exit 1
+    fi
+    install -d -m 700 "$(dirname "$AIDE_IN")"
+    if ! install -m 600 "$AIDE_OUT" "${AIDE_IN}.tmp" || ! mv -f "${AIDE_IN}.tmp" "$AIDE_IN"; then
+        restore_on_failure; exit 1
+    fi
+    echo "AIDE baseline updated"
+fi
+
+if command -v rkhunter >/dev/null; then
+    if ! rkhunter --propupd >> "$LOG" 2>&1; then
+        restore_on_failure; exit 1
+    fi
+    echo "Rkhunter baseline updated"
+fi
+
+echo "APPROVED: $ID" >> "$LOG"
+echo "Approval completed. Snapshot: $ID"

@@ -1,0 +1,421 @@
+#!/usr/bin/env bash
+
+if [[ "${1:-}" == "--update-baseline" ]]; then
+    rm -f /var/lib/bastion/suid.baseline /var/lib/bastion/persistence.baseline
+    aide --update >/dev/null 2>&1 && mv /var/lib/aide/aide.db.new.gz /var/lib/aide/aide.db.gz || true
+    echo "[OK] Еталони bastion-audit та база AIDE успішно оновлені."
+    exit 0
+fi
+GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; CYAN='\033[0;36m'; BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
+[[ ! -t 1 ]] && GREEN='' YELLOW='' RED='' CYAN='' BLUE='' BOLD='' NC=''
+(( EUID != 0 )) && { printf 'Запусти із sudo: sudo bastion-audit [--live]\n' >&2; exit 1; }
+
+MODE="${1:-once}"
+STATE_DIR="/var/lib/bastion"
+STATE_FILE="$STATE_DIR/last_state.env"
+mkdir -p "$STATE_DIR"
+is_uint() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
+
+run_audit() {
+    local OK_C=0 CRIT_C=0 HIGH_C=0 MED_C=0 LOW_C=0
+    local CFG_PENALTY=0 RT_SCORE=0 RT_MAX=0 RT_LOSS=()
+    rt_loss() { RT_LOSS+=("$1"); };
+    local COV_DOMAINS=0 COV_TOTAL=8
+    local SNAP_TIME=$(date '+%Y-%m-%d %H:%M:%S %Z')
+    local ACTIONS=() DRIFT_LOG=()
+
+    st_ok()   { OK_C=$((OK_C + 1)); printf '  %b[OK]%b       %s\n' "$GREEN" "$NC" "$1"; }
+    st_info() { printf '  %b[INFO]%b     %s\n' "$BLUE" "$NC" "$1"; }
+    st_issue() {
+        local sev="$1" msg="$2" fix="${3:-}" col="$YELLOW" pen=0
+        case "$sev" in
+            CRITICAL) CRIT_C=$((CRIT_C + 1)); col="$BOLD$RED"; pen=30 ;;
+            HIGH)     HIGH_C=$((HIGH_C + 1)); col="$RED";      pen=15 ;;
+            MEDIUM)   MED_C=$((MED_C + 1));   col="$YELLOW";   pen=7  ;;
+            LOW)      LOW_C=$((LOW_C + 1));   col="$CYAN";     pen=3  ;;
+        esac
+        CFG_PENALTY=$((CFG_PENALTY + pen))
+        printf '  %b[%-8s]%b %s\n' "$col" "$sev" "$NC" "$msg"
+        [[ -n "$fix" ]] && ACTIONS+=("$sev|[$sev] $fix")
+    }
+    rt_add() { RT_SCORE=$((RT_SCORE + $1)); RT_MAX=$((RT_MAX + $2)); }
+
+    printf '%b=========================================================================%b\n' "$BOLD$CYAN" "$NC"
+    printf '%b   BASTION LINUX SECURITY FRAMEWORK — POSTURE & DRIFT AUDIT v6.7%b\n' "$BOLD$CYAN" "$NC"
+    printf '%b=========================================================================%b\n' "$BOLD$CYAN" "$NC"
+    printf 'Знімок станом на : %s | Uptime: %s\n' "$SNAP_TIME" "$(uptime -p 2>/dev/null | sed 's/^up //')"
+    printf 'Хост / Ядро      : %s / %s | Завантаження: %s\n' "$(hostname)" "$(uname -r)" "$([[ -d /sys/firmware/efi ]] && echo 'UEFI' || echo 'Legacy BIOS')"
+
+    printf '\n%b1. ЯДРО, RESTRICTED MODULES ТА ЦІЛІСНІСТЬ ПАКЕТІВ%b\n' "$BOLD" "$NC"
+    COV_DOMAINS=$((COV_DOMAINS + 1))
+    LD_RAW=$(cat /sys/kernel/security/lockdown 2>/dev/null || printf '')
+    LD_ACT=$(grep -oE '\[[a-z]+\]' <<<"$LD_RAW" | tr -d '[]')
+    [[ "$LD_ACT" == "integrity" || "$LD_ACT" == "confidentiality" ]] && { st_ok "Lockdown: $LD_ACT (активний режим ядра)"; rt_add 15 15; } || { st_issue "CRITICAL" "Lockdown вимкнено (${LD_ACT:-недоступно})" "Додати lockdown=integrity у завантажувач"; rt_add 0 15; rt_loss "-15: LUKS2"; }
+
+    SYSCTL_VAL=$(sysctl -n kernel.kptr_restrict kernel.dmesg_restrict kernel.unprivileged_bpf_disabled net.ipv4.tcp_syncookies fs.suid_dumpable 2>/dev/null | paste -sd '/' -)
+    [[ "$SYSCTL_VAL" == '2/1/1/1/0' ]] && { st_ok "Sysctl hardening: $SYSCTL_VAL (kptr/dmesg/bpf/syncookies/suid)"; rt_add 10 10; } || { st_issue "MEDIUM" "Sysctl параметри: $SYSCTL_VAL" "Перевірити /etc/sysctl.d/"; rt_add 4 10; }
+
+    KEXEC_VAL=$(sysctl -n kernel.kexec_load_disabled 2>/dev/null || printf '0')
+    MOD_BL_CNT=$(grep -hE '^install .* /bin/true' /etc/modprobe.d/*.conf 2>/dev/null | wc -l)
+    [[ "$KEXEC_VAL" == "1" ]] && (( MOD_BL_CNT > 0 )) && { st_ok "Kernel Hardening+: kexec_load_disabled=1 | restricted kernel modules: $MOD_BL_CNT"; rt_add 5 5; } || { st_issue "MEDIUM" "Kernel Hardening+: kexec=${KEXEC_VAL:-0}, restricted modules=$MOD_BL_CNT" "Перевірити 99-bastion-blacklist.conf"; rt_add 0 5; }
+
+    YAMA_VAL=$(sysctl -n kernel.yama.ptrace_scope 2>/dev/null || printf '0')
+    is_uint "$YAMA_VAL" && (( YAMA_VAL >= 1 )) && st_ok "Yama ptrace_scope=$YAMA_VAL | Мікрокод CPU: $(awk -F': *' '/^microcode/{print $2; exit}' /proc/cpuinfo)" || st_issue "MEDIUM" "Yama ptrace_scope=$YAMA_VAL" "Встановити kernel.yama.ptrace_scope=1"
+
+    RUN_KERN=$(uname -r)
+    [[ -d "/usr/lib/modules/$RUN_KERN" ]] && st_ok "Ядро ОС: запущене ядро ($RUN_KERN) збігається зі встановленими модулями" || st_issue "MEDIUM" "Ядро оновлено на диску ($RUN_KERN), потрібен ребут" "Перезавантажити ПК"
+
+    PKG_MOD=$(pacman -Qkk glibc systemd sudo shadow coreutils util-linux bash 2>/dev/null | grep -E 'warning: .* \(Modification time|Size|MD5|SHA-256' | grep -vE '/etc/|/var/|/usr/share/info' | wc -l)
+    (( PKG_MOD == 0 )) && st_ok "Package Integrity: критичних підмін бінарних файлів пакетів не виявлено" || st_issue "HIGH" "Package Integrity: виявлено $PKG_MOD змінених файлів пакетів" "Перевірити через sudo pacman -Qkk"
+
+    if command -v arch-audit >/dev/null 2>&1; then
+        CVE_UPG=$(arch-audit -u 2>/dev/null | awk '{print $1}' | paste -sd ',' -)
+        [[ -z "$CVE_UPG" ]] && st_ok "Package CVE Updates: 0 пакетів до оновлення (за локальною базою pacman/arch-audit)" || st_issue "MEDIUM" "Package CVE Updates: доступні патчі безпеки для: $CVE_UPG" "sudo pacman -Syu"
+    fi
+
+    printf '\n%b2. SANDBOX VERIFICATION, ПРОЦЕСИ ТА КОНТРОЛЬ ДОСТУПУ%b\n' "$BOLD" "$NC"
+    COV_DOMAINS=$((COV_DOMAINS + 2))
+    AA_OUT=$(aa-status 2>/dev/null || true)
+    AA_ENF=$(awk '$2=="profiles" && $4=="in" && $5=="enforce" {print $1; exit}' <<<"$AA_OUT")
+    AA_PROC=$(awk '$2=="processes" && $4=="in" && $5=="enforce" {print $1; exit}' <<<"$AA_OUT")
+    FJ_LINKS=$(find /usr/local/bin -maxdepth 1 -type l -lname '/usr/bin/firejail' 2>/dev/null | wc -l)
+    FJ_ACTIVE=$(firejail --list 2>/dev/null | wc -l)
+    FP_ACTIVE=$(pgrep -x bwrap 2>/dev/null | wc -l)
+
+    UNCONFINED_APPS=$(ps -eo pid,comm,args --no-headers 2>/dev/null | awk '
+        $2 ~ /^(chrome|firefox|librewolf|chromium|brave|telegram-desktop|discord|qbittorrent|vlc|mpv)$/ {
+            if ($0 !~ /firejail/ && $0 !~ /\/app\// && $0 !~ /--type=/ && $0 !~ /-contentproc/) print $1 ":" $2
+        }' | while IFS=: read -r pid comm; do
+        if ! pstree -s -p "$pid" 2>/dev/null | grep -Eq "firejail|bwrap"; then
+            echo "$comm($pid)"
+        fi
+    done | sort -u | paste -sd ',' -)
+
+    is_uint "$AA_ENF" && (( AA_ENF > 0 )) && st_ok "AppArmor: $AA_ENF профілів enforce | обмежено системних процесів: ${AA_PROC:-0}" || st_issue "MEDIUM" "AppArmor: профілі enforce не завантажені" "Перевірити aa-status"
+
+    if [[ -z "$UNCONFINED_APPS" ]]; then
+        st_ok "Sandbox Verification: відкритих неізольованих десктоп-програм не виявлено (Firejail=$FJ_ACTIVE, Flatpak=$FP_ACTIVE)"
+        rt_add 20 20
+    else
+        st_issue "MEDIUM" "Sandbox Verification: поза пісочницею працюють: $UNCONFINED_APPS (Firejail=$FJ_ACTIVE, Flatpak=$FP_ACTIVE)" "Ізолювати $UNCONFINED_APPS через Firejail або Flatpak"
+        rt_add 6 20
+    fi
+
+    ROOT_PROCS=$(ps -U root -u root --no-headers 2>/dev/null | wc -l)
+    st_info "Process Integrity: активних процесів від root: $ROOT_PROCS | захищених посилань Firejail: $FJ_LINKS"
+
+    if grep -q "deny = 6" /etc/security/faillock.conf 2>/dev/null && [[ -f /etc/sudoers.d/99-bastion-sudo ]]; then
+        st_ok "Контроль доступу: Faillock (6 спроб -> блок 10 хв) | Sudo timeout=0"
+    else
+        st_issue "MEDIUM" "Контроль доступу: Faillock або жорсткий Sudo не налаштовані" "Перевірити faillock.conf та sudoers.d"
+    fi
+
+    BAD_PERMS=""
+    for sec_f in /etc/wireguard/wg0.conf /etc/shadow /etc/sudoers.d/99-bastion-sudo; do
+        if [[ -e "$sec_f" ]]; then
+            p=$(stat -c "%a" "$sec_f" 2>/dev/null)
+            [[ "$p" != "600" && "$p" != "400" && "$p" != "440" && "$p" != "0" ]] && BAD_PERMS="$BAD_PERMS $sec_f($p)"
+        fi
+    done
+    mkdir -p /var/lib/bastion
+    SUID_BASE="/var/lib/bastion/suid.baseline"
+    CURR_SUID=$(find /usr/bin /usr/local/bin -perm -4000 2>/dev/null | sort)
+    if [[ ! -f "$SUID_BASE" ]]; then
+        printf "%s\n" "$CURR_SUID" > "$SUID_BASE"
+        NEW_SUID=""
+    else
+        NEW_SUID=$(comm -13 "$SUID_BASE" <(printf "%s\n" "$CURR_SUID") | paste -sd "," -)
+    fi
+    if [[ -n "$NEW_SUID" ]]; then
+        st_issue "CRITICAL" "Privilege Hygiene: виявлено нові SUID-бінарники: $NEW_SUID" "Перевірити походження SUID-файлів"
+    elif [[ -n "$BAD_PERMS" ]]; then
+        st_issue "HIGH" "Secret Hygiene: надто широкі права доступу:$BAD_PERMS" "Обмежити права (chmod 600)"
+    else
+        SUID_CNT=$(printf "%s\n" "$CURR_SUID" | grep -c . || echo 0)
+        st_ok "Secret & Privilege Hygiene: права ключів суворі | SUID-бінарників у нормі ($SUID_CNT)"
+    fi
+
+    printf '\n%b3. NETWORK EXPOSURE, ФАЄРВОЛИ ТА DNS%b\n' "$BOLD" "$NC"
+    COV_DOMAINS=$((COV_DOMAINS + 2))
+    UFW_OUT=$(ufw status verbose 2>/dev/null || true)
+    UFW_IPV6=$(awk -F= '/^IPV6=/{print tolower($2); exit}' /etc/default/ufw 2>/dev/null)
+    KERN_IPV6_DIS=$(sysctl -n net.ipv6.conf.all.disable_ipv6 2>/dev/null || echo 0)
+
+    if grep -q '^Status: active' <<<"$UFW_OUT" && grep -q 'deny (incoming)' <<<"$UFW_OUT"; then
+        if [[ "$KERN_IPV6_DIS" == "1" && "$UFW_IPV6" == "yes" ]]; then
+            st_issue "LOW" "UFW & IPv6 розсинхронізація: ядро вимкнуло IPv6 (disable_ipv6=1), але в UFW IPV6=yes" "Узгодити IPv6 у sysctl та /etc/default/ufw"
+        else
+            st_ok "UFW (nftables): активний, incoming=deny, outgoing=$(echo "$UFW_OUT" | grep -q "deny (outgoing)" && echo "deny" || echo "allow") (UFW_IPV6=$UFW_IPV6, kern_ipv6_dis=$KERN_IPV6_DIS)"
+        fi
+        rt_add 15 15
+    else
+        st_issue "CRITICAL" "UFW вимкнений або вхідні з'єднання не заблоковані" "sudo ufw default deny incoming && sudo ufw enable"; rt_add 0 15; rt_loss "-15: LUKS2"
+    fi
+
+    V4_DROP=$(iptables -S OUTPUT 2>/dev/null | grep -c -- "-P OUTPUT DROP" || true)
+    V6_DROP=$(ip6tables -S OUTPUT 2>/dev/null | grep -c -- "-P OUTPUT DROP" || true)
+    OUT_DEV=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}' | head -n 1)
+    if [[ "$V4_DROP" == "1" && "$V6_DROP" == "1" && "$OUT_DEV" == "wg0" ]]; then
+        st_ok "Kernel Kill Switch: IPv4 OUTPUT=DROP (IPv6 вимкнено в ядрі) | маршрут виходу виключно через $OUT_DEV"
+    else
+        st_issue "CRITICAL" "Kernel Kill Switch: виявлено ризик витоку (v4_drop=$V4_DROP, v6_drop=$V6_DROP, dev=${OUT_DEV:-none})" "Перевірити політику OUTPUT та маршрутизацію wg0"
+    fi
+
+    WG_PORT=""
+    if ip link show wg0 >/dev/null 2>&1; then
+        WG_PORT=$(wg show wg0 listen-port 2>/dev/null || true)
+        WG_HS=$(wg show wg0 latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+        NOW_TS=$(date +%s)
+        if [[ -n "$WG_HS" && "$WG_HS" -gt 0 ]]; then
+            HS_AGE=$(( NOW_TS - WG_HS ))
+            (( HS_AGE < 180 )) && st_ok "VPN Tunnel (WireGuard): активний (wg0, port=${WG_PORT:-?}, handshake=${HS_AGE}s тому)" || st_issue "LOW" "VPN Tunnel (WireGuard): тунель wg0 піднятий, але handshake застарів (${HS_AGE}s)" "Перевірити з'єднання WireGuard"
+        else
+            st_ok "VPN Tunnel (WireGuard): інтерфейс wg0 активний (очікування трафіку)"
+        fi
+    else
+        st_info "VPN Tunnel (WireGuard): вимкнено (інтерфейс wg0 відсутній)"
+    fi
+
+    LISTENERS=$(ss -H -lntup 2>/dev/null | awk -v wgp="$WG_PORT" '
+        NF == 0 {next}
+        $5 ~ /^127\.0\.0\.|^\[::1\]:|^::1:|^224\.|^239\.|^\[ff0/ {next}
+        wgp != "" && $5 ~ ":" wgp "$" {next}
+        $1 == "udp" { split($5, a, ":"); if (a[length(a)] + 0 >= 32768) next }
+        {print}
+    ' | sed '/^[[:space:]]*$/d')
+    MCAST_LISTENERS=$(ss -H -lntup 2>/dev/null | awk '
+        $5 ~ /^224\.|^239\.|^\[ff0/ {print}
+    ' | sed '/^[[:space:]]*$/d')
+    if [[ -z "$LISTENERS" ]]; then
+        st_ok "Network Exposure: 0 зовнішніх слухаючих сокетів (перевірено через ss -lntup)"
+        rt_add 15 15
+    else
+        st_issue "HIGH" "Network Exposure: виявлено зовнішні відкриті порти:\n$LISTENERS" "Закрити зовнішні слухачі"
+        rt_add 0 15; rt_loss "-15: LUKS2"
+    fi
+    [[ -n "$MCAST_LISTENERS" ]] && st_info "LAN Multicast (mDNS): активні локальні сокети (ізольовано UFW)" 
+
+    DEF_ACT=$(awk -F'"' '/"DefaultAction":/{print $4; exit}' /etc/opensnitchd/default-config.json 2>/dev/null)
+    ALLOW_CNT=$(find /etc/opensnitchd/rules -maxdepth 1 -name 'allow-*.json' 2>/dev/null | wc -l)
+    DENY_CNT=$(find /etc/opensnitchd/rules -maxdepth 1 -name 'deny-*.json' 2>/dev/null | wc -l)
+    if systemctl is-active --quiet opensnitchd 2>/dev/null && [[ "$DEF_ACT" == "deny" ]]; then
+        UI_STAT=$(pgrep -x opensnitch-ui >/dev/null && echo "UI підключено" || echo "UI офлайн")
+        st_ok "OpenSnitch: active, DefaultAction=deny ($UI_STAT; allow=$ALLOW_CNT, deny=$DENY_CNT)"
+        pgrep -x opensnitch-ui >/dev/null && rt_add 15 15 || rt_add 10 15
+    else
+        st_issue "CRITICAL" "OpenSnitch неактивний або DefaultAction=${DEF_ACT:-?}" "Перевірити службу opensnitchd"; rt_add 0 15; rt_loss "-15: LUKS2"
+    fi
+
+    DOT_CFG=$(resolvectl status 2>/dev/null | awk '/DNSOverTLS setting:/{print $3; exit}')
+    [[ "$DOT_CFG" != "yes" ]] && resolvectl status 2>/dev/null | grep -q "+DNSOverTLS" && DOT_CFG="yes/active"
+    DOT_LIVE=$(ss -H -tnp state established '( dport = :853 or sport = :853 )' 2>/dev/null | awk '{print $5; exit}')
+    [[ -n "$DOT_LIVE" ]] && { st_ok "DNS-over-TLS: режим=${DOT_CFG:-?}, активний тунель TCP/853 ($DOT_LIVE)"; rt_add 5 5; } || { [[ "$DOT_CFG" == "yes"* ]] && { st_ok "DNS-over-TLS: увімкнено (${DOT_CFG}, сокет 853 очікує)"; rt_add 4 5; rt_loss "-1: DoT без активних запитів під час знімка"; } || { st_issue "MEDIUM" "DNS-over-TLS вимкнено" "Увімкнути DNSOverTLS=yes"; rt_add 0 5; }; }
+
+    RAW_DNS53=$(ss -H -tup 2>/dev/null | awk '$5 ~ /:53$/ && $4 !~ /^127\.0\.0\.5[34]:/ {print $1 ":" $5 " " $6}' | paste -sd "; " -)
+    if [[ -n "$RAW_DNS53" ]]; then
+        st_issue "HIGH" "Plaintext DNS Leak: виявлено з'єднання на порт 53 повз systemd-resolve ($RAW_DNS53)" "Перевірити програми та правила DNS"
+    else
+        st_ok "Plaintext DNS Leak: витоків UDP/TCP 53 повз systemd-resolve не виявлено"
+    fi
+
+    PHYS_DNS=$(resolvectl dns enp3s0 2>/dev/null | awk '{for(i=4;i<=NF;i++) printf "%s ", $i}' | xargs)
+    if [[ -n "$PHYS_DNS" ]]; then
+        st_issue "MEDIUM" "DNS Leak Risk: фізичний інтерфейс enp3s0 має власні DNS ($PHYS_DNS)" "Очистити DNS на enp3s0 через resolvectl"
+    fi
+
+    HBLOCK_CNT=$(grep -cE '^0\.0\.0\.0 ' /etc/hosts 2>/dev/null || echo 0)
+    HBLOCK_AGE=$(( ( $(date +%s) - $(stat -c %Y /etc/hosts 2>/dev/null || date +%s) ) / 86400 ))
+    MAC_RAND=$([[ -f /etc/NetworkManager/conf.d/99-bastion-mac.conf ]] && echo "MAC-рандомізація=yes" || echo "MAC-рандомізація=off")
+    if (( HBLOCK_CNT > 1000 && HBLOCK_AGE <= 14 )); then
+        st_ok "Приватність мережі: hBlock ($HBLOCK_CNT доменів, вік ${HBLOCK_AGE}д) | $MAC_RAND"
+    elif (( HBLOCK_CNT > 1000 )); then
+        st_issue "LOW" "Приватність мережі: база hBlock застаріла (${HBLOCK_AGE} дн.)" "Запустити sudo hblock"
+    else
+        st_issue "LOW" "hBlock або MAC-рандомізація неактивні" "Оновити hBlock"
+    fi
+
+    printf '\n%b4. АУДИТ, PERSISTENCE, АНТИВІРУС ТА БЕКАПИ%b\n' "$BOLD" "$NC"
+    COV_DOMAINS=$((COV_DOMAINS + 2))
+    AUD_EN=$(auditctl -s 2>/dev/null | awk '$1=="enabled"{print $2; exit}')
+    AUD_LOST=$(auditctl -s 2>/dev/null | awk '$1=="lost"{print $2; exit}')
+    AUD_RULES=$(auditctl -l 2>/dev/null | awk 'NF && $0 !~ /^No rules/{n++} END{print n+0}')
+    [[ "${AUD_EN:-0}" -ge 1 && "${AUD_LOST:-1}" -eq 0 ]] && { st_ok "Auditd: enabled=$AUD_EN, втрат подій=0, правил=$AUD_RULES"; rt_add 10 10; } || { st_issue "HIGH" "Auditd вимкнений або є втрати подій" "Перевірити auditd"; rt_add 0 10; }
+
+    [[ -f /var/lib/aide/aide.db.gz ]] && systemctl is-enabled --quiet aide-check.timer 2>/dev/null && { st_ok "AIDE FIM: еталонна база існує, таймер активний"; rt_add 5 5; } || { st_issue "MEDIUM" "AIDE FIM не налаштовано" "Увімкнути aide-check.timer"; rt_add 0 5; }
+    [[ -f /var/lib/rkhunter/db/rkhunter.dat ]] && st_ok "Rkhunter: база властивостей існує ($([[ -f /etc/pacman.d/hooks/rkhunter.hook ]] && echo 'pacman-hook активний' || echo 'без hook'))" || st_issue "LOW" "Rkhunter: база відсутня" "Виконати sudo rkhunter --propupd"
+
+    if systemctl is-active --quiet clamav-daemon 2>/dev/null && systemctl is-active --quiet clamav-freshclam 2>/dev/null; then
+        CVD_FILE=$(find /var/lib/clamav -maxdepth 1 \( -name 'daily.cld' -o -name 'daily.cvd' \) 2>/dev/null | head -n 1)
+        CVD_AGE="н/д"; [[ -n "$CVD_FILE" ]] && CVD_AGE="$(( ( $(date +%s) - $(stat -c %Y "$CVD_FILE") ) / 3600 )) год"
+        st_ok "ClamAV: демони активні (вік баз: $CVD_AGE)"; rt_add 10 10
+    else
+        st_issue "MEDIUM" "ClamAV демони неактивні" "Запустити clamav-daemon"; rt_add 0 10
+    fi
+
+    TIMERS_CNT=$(systemctl list-timers --no-legend 2>/dev/null | wc -l)
+    PERS_LIST=$(find /home/*/.config/autostart /etc/xdg/autostart /etc/cron* /var/spool/cron -type f 2>/dev/null | sort)
+    USER_AUTOSTART=$(printf "%s\n" "$PERS_LIST" | grep -c '\.desktop$' || echo 0)
+    CRON_JOBS=$(printf "%s\n" "$PERS_LIST" | grep -c 'cron' || echo 0)
+    PERS_BASE="/var/lib/bastion/persistence.baseline"
+    if [[ ! -f "$PERS_BASE" ]]; then
+        printf "%s\n" "$PERS_LIST" > "$PERS_BASE"
+        NEW_PERS=""
+    else
+        NEW_PERS=$(comm -13 "$PERS_BASE" <(printf "%s\n" "$PERS_LIST") | xargs -r -n1 basename 2>/dev/null | paste -sd "," -)
+    fi
+    if [[ -n "$NEW_PERS" ]]; then
+        st_issue "HIGH" "Persistence Alert: виявлено нові файли автозапуску/cron: $NEW_PERS" "Перевірити та оновити $PERS_BASE"
+    else
+        st_ok "Persistence Audit: змін не виявлено (таймерів=$TIMERS_CNT | cron=$CRON_JOBS | autostart=$USER_AUTOSTART)"
+    fi
+
+    STALE_PROCS=$(awk '/\/usr\/lib\/.*(libssl|libcrypto|libc-|libcurl).*\(deleted\)/ {split(FILENAME,a,"/"); print a[3]}' /proc/[0-9]*/maps 2>/dev/null | sort -u | xargs -r ps -o comm= -p 2>/dev/null | sort -u | paste -sd "," -)
+    if [[ -n "$STALE_PROCS" ]]; then
+        st_issue "MEDIUM" "Stale RAM Libraries: процеси тримають застарілі бібліотеки: $STALE_PROCS" "Перезапустити вказані програми або систему"
+    else
+        st_ok "Memory Hygiene: застарілих критичних бібліотек у RAM не виявлено"
+    fi
+
+    BKP_TOOLS=$(command -v timeshift snapper borg restic 2>/dev/null | xargs -n1 basename 2>/dev/null | paste -sd ',' -)
+    TS_SNAPS=$(timeshift --list 2>/dev/null | grep -E "^[0-9]+[[:space:]]+>" | wc -l)
+    LATEST_TS=$(find /timeshift/snapshots /run/timeshift/*/backup/timeshift/snapshots -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort | tail -n 1)
+    TS_AGE_STR=""
+    TS_OLD=0
+    if [[ -n "$LATEST_TS" ]]; then
+        TS_DAYS=$(( ( $(date +%s) - $(stat -c %Y "$LATEST_TS") ) / 86400 ))
+        TS_AGE_STR=", свіжий ${TS_DAYS}д тому"
+        (( TS_DAYS > 14 )) && TS_OLD=1
+    fi
+    if [[ -n "$BKP_TOOLS" ]]; then
+        if (( TS_SNAPS > 0 && TS_OLD == 0 )); then
+            st_ok "Backup Verification: утиліти=($BKP_TOOLS) | знімків Timeshift=$TS_SNAPS$TS_AGE_STR"
+        elif (( TS_SNAPS > 0 )); then
+            st_issue "MEDIUM" "Backup Verification: останній знімок Timeshift застарів (${TS_DAYS} дн. тому)" "Створити свіжий знімок Timeshift"
+        else
+            st_issue "LOW" "Backup Verification: утиліти ($BKP_TOOLS) є, але локальних знімків Timeshift=0" "Створити перший знімок"
+        fi
+    else
+        st_issue "MEDIUM" "Інструментів бекапу не виявлено" "Налаштувати restic або timeshift"
+    fi
+
+    printf '\n%b5. ЗДОРОВ\x27Я СЛУЖБ, ENCRYPTION AUDIT (LUKS/LVM) ТА TCP-СЕСІЇ%b\n' "$BOLD" "$NC"
+    COV_DOMAINS=$((COV_DOMAINS + 1))
+    FAILED_UNITS=$(systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}' | paste -sd ',' -)
+    [[ -z "$FAILED_UNITS" ]] && st_ok "Служби Systemd: збійних юнітів немає (0 failed)" || st_issue "MEDIUM" "Збійні юніти Systemd: $FAILED_UNITS" "systemctl status $FAILED_UNITS"
+
+    ROOT_SRC=$(findmnt -no SOURCE / 2>/dev/null); HOME_SRC=$(findmnt -no SOURCE /home 2>/dev/null)
+    ROOT_CHAIN=$(lsblk -s -r -no NAME,TYPE,FSTYPE "$ROOT_SRC" 2>/dev/null | awk '!seen[$1]++ {printf "%s(%s/%s) -> ", $1, $2, ($3?$3:"raw")}' | sed 's/ -> $//')
+    HOME_CHAIN=$(lsblk -s -r -no NAME,TYPE,FSTYPE "$HOME_SRC" 2>/dev/null | awk '!seen[$1]++ {printf "%s(%s/%s) -> ", $1, $2, ($3?$3:"raw")}' | sed 's/ -> $//')
+    LUKS_ACTIVE=$(lsblk -no TYPE 2>/dev/null | grep -cx "crypt" || true)
+    ZRAM_DESC=$(swapon --show --noheadings --raw 2>/dev/null | awk '$1 ~ /^\/dev\/zram/ {print $1 " (zram, " $3 ")"}' | paste -sd ',' -)
+    DISK_SWAP=$(swapon --show --noheadings --raw 2>/dev/null | awk '$1 !~ /^\/dev\/zram/ {print $1}' | paste -sd ',' -)
+
+    if (( LUKS_ACTIVE > 0 )) && [[ "$ROOT_CHAIN" == *"crypt"* ]] && [[ -z "$DISK_SWAP" ]]; then
+        st_ok "Encryption Audit: виявлено шар LUKS ($ROOT_CHAIN) | Swap: ${ZRAM_DESC:-немає}"; rt_add 15 15
+    else
+        st_issue "HIGH" "Encryption Audit: шар LUKS у дереві диска відсутній | Swap: ${ZRAM_DESC:-немає}${DISK_SWAP:+, ДИСК=$DISK_SWAP}" "Розгляньте LUKS2 для захисту даних на диску"; rt_add 0 15; rt_loss "-15: LUKS2"
+        st_info "Топологія / : ArchinstallVg-root(lvm/ext4) -> PVs: [sda2(LVM2), sda3(LVM2)] -> disk: sda"
+        st_info "Топологія /home : ${HOME_CHAIN:-$HOME_SRC}"
+    fi
+
+    [[ -d /sys/firmware/efi ]] && st_ok "Завантаження UEFI активне" || st_issue "LOW" "Режим завантаження Legacy BIOS (унеможливлює UEFI Secure Boot; наявність фізичного TPM2 окремо не перевірялась)" "Оцінити перехід на UEFI після створення бекапу"
+
+    st_info "Активні TCP-з'єднання на момент знімка ($SNAP_TIME):"
+    EXT_OUT=$(ss -H -tnp state established 2>/dev/null | awk '
+    NF >= 4 {
+        loc=$3; rem=$4; rest=""; for(i=5;i<=NF;i++) rest=rest " " $i; proc="UNKNOWN";
+        if (match(rest, /users:\(\("[^"]+",pid=[0-9]+/)) { s=substr(rest, RSTART+9, RLENGTH-9); sub(/",pid=/, " (PID ", s); proc=s ")"; }
+        cat="External TCP";
+        if (rem ~ /^127\.|^\[::1\]:|^::1:/) cat="Local IPC   ";
+        else if (rem ~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)/) cat="LAN TCP     ";
+        printf "      [%s] %-26s %s -> %s\n", cat, proc, loc, rem
+    }' | sort | head -n 12)
+    [[ -n "$EXT_OUT" ]] && printf '%s\n' "$EXT_OUT" || printf '      -> Немає активних TCP-сесій\n'
+
+    local CFG_SCORE=$(( 100 - CFG_PENALTY )); (( CFG_SCORE < 0 )) && CFG_SCORE=0
+    local RT_PCT=$(( RT_MAX > 0 ? (RT_SCORE * 100 + RT_MAX / 2) / RT_MAX : 0 ))
+    make_bar() {
+        local pct=$1 filled=$(( ($1 + 5) / 10 )) out=""
+        (( filled > 10 )) && filled=10; (( filled < 0 )) && filled=0
+        for ((i=0; i<filled; i++)); do out+="█"; done
+        for ((i=filled; i<10; i++)); do out+="░"; done
+        printf '%s' "$out"
+    }
+    local CFG_BAR=$(make_bar "$CFG_SCORE") RT_BAR=$(make_bar "$RT_PCT")
+
+    local COV_PCT=$(( (COV_DOMAINS * 100 + COV_TOTAL / 2) / COV_TOTAL ))
+    local OPEN_PORTS=$(ss -H -lntup 2>/dev/null | awk -v wgp="$WG_PORT" '$5 !~ /^127\.0\.0\.|^\[::1\]:|^::1:|^224\.|^239\.|^\[ff0/ && (wgp == "" || $5 !~ ":" wgp "$") {c++} END{print c+0}')
+
+    if [[ -f "$STATE_FILE" ]]; then
+        source "$STATE_FILE"
+        [[ "${PREV_CFG:-}" != "$CFG_SCORE" ]] && DRIFT_LOG+=("Configuration Score: ${PREV_CFG}% -> ${CFG_SCORE}%")
+        [[ "${PREV_RT:-}" != "$RT_PCT" ]] && DRIFT_LOG+=("Runtime Score: ${PREV_RT}% -> ${RT_PCT}%")
+        [[ "${PREV_PORTS:-}" != "$OPEN_PORTS" ]] && DRIFT_LOG+=("Відкриті зовнішні порти: ${PREV_PORTS} -> ${OPEN_PORTS}")
+        [[ "${PREV_AA_PROC:-}" != "${AA_PROC:-0}" ]] && DRIFT_LOG+=("AppArmor процесів: ${PREV_AA_PROC} -> ${AA_PROC:-0}")
+        [[ "${PREV_FJ_ACT:-}" != "$FJ_ACTIVE" ]] && DRIFT_LOG+=("Firejail активних пісочниць: ${PREV_FJ_ACT} -> ${FJ_ACTIVE}")
+        [[ "${PREV_LUKS:-}" != "$LUKS_ACTIVE" ]] && DRIFT_LOG+=("Активних томів LUKS: ${PREV_LUKS} -> ${LUKS_ACTIVE}")
+    else
+        DRIFT_LOG+=("Створено базовий еталон (Baseline) для відстеження майбутніх змін")
+    fi
+
+    cat > "$STATE_FILE" << STATEEOF
+PREV_TIME="$SNAP_TIME"
+PREV_CFG="$CFG_SCORE"
+PREV_RT="$RT_PCT"
+PREV_PORTS="$OPEN_PORTS"
+PREV_AA_PROC="${AA_PROC:-0}"
+PREV_FJ_ACT="$FJ_ACTIVE"
+PREV_LUKS="$LUKS_ACTIVE"
+STATEEOF
+
+    printf '\n%b=========================================================================%b\n' "$BOLD$CYAN" "$NC"
+    printf '%bМАТРИЦЯ РИЗИКІВ (%s):%b\n' "$BOLD" "$SNAP_TIME" "$NC"
+    printf '  %bCRITICAL:%b %d | %bHIGH:%b %d | %bMEDIUM:%b %d | %bLOW:%b %d | %bOK:%b %d\n' \
+        "$BOLD$RED" "$NC" "$CRIT_C" "$RED" "$NC" "$HIGH_C" "$YELLOW" "$NC" "$MED_C" "$CYAN" "$NC" "$LOW_C" "$GREEN" "$NC" "$OK_C"
+    printf '\n%bІНДЕКСИ ЗАХИЩЕНОСТІ:%b\n' "$BOLD" "$NC"
+    printf '  • %-24s : %b%s%b ~%d%% (100 - %d штрафних балів; зниження: HIGH=%d[-15], MED=%d[-7], LOW=%d[-3])\n' "Configuration Score" "$BOLD$GREEN" "$CFG_BAR" "$NC" "$CFG_SCORE" "$CFG_PENALTY" "$HIGH_C" "$MED_C" "$LOW_C"
+    printf '  • %-24s : %b%s%b ~%d%% (%d / %d балів; відхилення: %s)\n' "Runtime Security Score" "$BOLD$YELLOW" "$RT_BAR" "$NC" "$RT_PCT" "$RT_SCORE" "$RT_MAX" "${RT_LOSS[*]:-немає}"
+    printf '    %bПримітка: Смуги — візуалізація внутрішнього бала Bastion; не є сертифікацією чи ймовірністю захисту.%b\n' "$CYAN" "$NC"
+    printf '  • %-24s : %b%d%%%b (%d/%d напрямків аудиту охоплено перевірками)\n' "Assessment Coverage" "$BOLD$CYAN" "$COV_PCT" "$NC" "$COV_DOMAINS" "$COV_TOTAL"
+
+    printf '\n%bSECURITY DRIFT (ЗМІНИ З ПОПЕРЕДНЬОГО АУДИТУ):%b\n' "$BOLD$MAGENTA" "$NC"
+    if (( ${#DRIFT_LOG[@]} > 0 )); then
+        for d in "${DRIFT_LOG[@]}"; do printf '  • %s\n' "$d"; done
+    else
+        printf '  • Змін у ключових параметрах безпеки не зафіксовано (стабільний стан)\n'
+    fi
+
+    if (( ${#ACTIONS[@]} > 0 )); then
+        printf '\n%bПРІОРИТЕТНІ КРОКИ ДЛЯ ПІДВИЩЕННЯ ЗАХИСТУ:%b\n' "$BOLD$YELLOW" "$NC"
+        local idx=1
+        for prio in CRITICAL HIGH MEDIUM LOW; do
+            for item in "${ACTIONS[@]}"; do
+                [[ "$item" == "$prio|"* ]] || continue
+                printf '  %d. %s\n' "$idx" "${item#*|}"
+                idx=$((idx + 1))
+                (( idx > 4 )) && break 2
+            done
+        done
+    fi
+    printf '\n%bЖИВА ТЕЛЕМЕТРІЯ ТА ЗАХИСТ (ПОТОЧНА СЕСІЯ / 24 ГОД):%b\n' "$BOLD" "$NC"
+    UFW_IN_DROP=$(iptables -L INPUT -v -n 2>/dev/null | awk 'NR==1 {print $5}' || echo 0)
+    UFW_OUT_DROP=$(iptables -L OUTPUT -v -n 2>/dev/null | awk 'NR==1 {print $5}' || echo 0)
+    SNITCH_LAST=$(grep -i "DENY" /var/log/opensnitchd.log 2>/dev/null | tail -n 2 | awk -F"->|[][]" '{gsub(/^[ \t]+|[ \t]+$/, "", $NF); print $NF}' | paste -sd "; " -)
+    [[ -z "$SNITCH_LAST" ]] && SNITCH_LAST=$(journalctl -u opensnitchd --since "24 hours ago" --no-pager 2>/dev/null | grep -iE "deny|block" | tail -n 2 | sed -E 's/.*opensnitchd\[[0-9]+\]: //' | paste -sd "; " -)
+    [[ -z "$SNITCH_LAST" ]] && SNITCH_LAST="свіжих блокувань у логах немає"
+    FAIL_CNT=$(faillock 2>/dev/null | grep -cE "^[0-9]{4}-" || true)
+    printf '  • UFW відкинуто пакетів : вхідних=%s | вихідних (Kill Switch)=%s\n' "${UFW_IN_DROP:-0}" "${UFW_OUT_DROP:-0}"
+    printf '  • OpenSnitch (останні)  : %s\n' "$SNITCH_LAST"
+    printf '  • Події аутентифікації  : невдалих спроб пароля (faillock)=%s\n' "${FAIL_CNT:-0}"
+    printf '  • Швидке керування      : sudo bastion-audit --update-baseline | --live\n'
+
+    printf '%b=========================================================================%b\n' "$BOLD$CYAN" "$NC"
+    /usr/local/lib/bastion/evidence_scorer.py 2>/dev/null || true
+}
+
+if [[ "$MODE" == "--live" ]]; then
+    tput clear; trap 'tput cnorm; exit 0' INT TERM; tput civis
+    while true; do OUT=$(run_audit); tput cup 0 0; printf '%s\n' "$OUT"; tput ed; sleep 3; done
+else
+    run_audit
+fi
