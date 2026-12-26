@@ -46,3 +46,7 @@ git clone https://github.com && cd Bastion-Security-Center && chmod +x install.s
 💛 Підтримка проєкту (Donations): проєкт розвивається виключно за ваші донати.
 📧 Пошта: bastionsecc@proton.me
 💳 IBAN: UA653052990262066400945419489
+
+
+### 📋 Приклад звіту аудиту
+* [Переглянути повний знеособлений зразок звіту Bastion 360° та Posture Audit](SAMPLE_AUDIT_REPORT.md)
