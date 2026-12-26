@@ -9,7 +9,9 @@ finish-args:
   - --socket=fallback-x11
   - --socket=wayland
   - --device=dri
-  - --filesystem=host:ro
+  - --filesystem=home:ro
+  - --filesystem=/etc:ro
+  - --filesystem=/var/log:ro
   - --talk-name=org.freedesktop.PolicyKit1
   - --system-talk-name=org.freedesktop.systemd1
 modules:
@@ -19,15 +21,14 @@ modules:
       - install -Dm755 bastion-center /app/bin/bastion-center
       - install -Dm755 bastion-live-radar /app/bin/bastion-live-radar
       - install -Dm644 bastion-center.svg /app/share/icons/hicolor/scalable/apps/io.github.BlackTroll_0889.BastionSecurityCenter.svg
-      - mkdir -p /app/share/icons/hicolor/256x256/apps
-      - rsvg-convert -w 256 -h 256 bastion-center.svg -o /app/share/icons/hicolor/256x256/apps/io.github.BlackTroll_0889.BastionSecurityCenter.png || python3 -c "import struct,zlib; w=h=256; raw=b''.join(b'\x00'+b'\x0d\x11\x17\xff'*w for _ in range(h)); png=b'\x89PNG\r\n\x1a\n'+struct.pack('>I',13)+b'IHDR'+struct.pack('>IIBBBBB',w,h,8,6,0,0,0)+struct.pack('>I',zlib.crc32(b'IHDR'+struct.pack('>IIBBBBB',w,h,8,6,0,0,0)))+struct.pack('>I',len(zlib.compress(raw)))+b'IDAT'+zlib.compress(raw)+struct.pack('>I',zlib.crc32(b'IDAT'+zlib.compress(raw)))+b'\x00\x00\x00\x00IEND\xaeB`\x82'; open('/app/share/icons/hicolor/256x256/apps/io.github.BlackTroll_0889.BastionSecurityCenter.png','wb').write(png)" 
-      - install -dm755 /app/share/applications
+      - install -Dm644 README.md /app/share/doc/bastion-security-center/README.md
       - |
+        install -dm755 /app/share/applications
         cat << 'DESK' > /app/share/applications/io.github.BlackTroll_0889.BastionSecurityCenter.desktop
         [Desktop Entry]
         Type=Application
         Name=Bastion Security Center
-        Comment=Linux Security Audit & Live Radar — Black Troll AI Edition
+        Comment=Linux Native Security Audit & Live Radar — Black Troll AI Edition
         Exec=bastion-center
         Icon=io.github.BlackTroll_0889.BastionSecurityCenter
         Terminal=false
