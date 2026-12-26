@@ -27,7 +27,7 @@ jobs:
         run: |
           dpkg-deb --info release_pkgs/bastion-security-center_1.0.0_amd64.deb
           sudo apt-get install -y ./release_pkgs/bastion-security-center_1.0.0_amd64.deb
-          which bastion-center bastion-live-radar
+          command -v bastion-center bastion-live-radar
       - uses: actions/upload-artifact@v4
         with:
           name: Ubuntu-Debian-Release
@@ -83,7 +83,7 @@ jobs:
           rpmbuild -bb ~/rpmbuild/SPECS/bastion-security-center.spec
           cp ~/rpmbuild/RPMS/x86_64/*.rpm release_pkgs/
           dnf install -y release_pkgs/*.rpm
-          which bastion-center bastion-live-radar
+          command -v bastion-center bastion-live-radar
       - uses: actions/upload-artifact@v4
         with:
           name: RedHat-Fedora-RPM
